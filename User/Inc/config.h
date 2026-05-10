@@ -8,7 +8,7 @@
 /* ========== 抓取流程参数 ========== */
 #define PICK_APPROACH_OFFSET_Z_MM   150.0f   // 抓取预备点Z轴偏移（箱子上方的安全距离）
 #define PICK_LIFT_OFFSET_Z_MM       630.0f   // [已弃用] 改为使用绝对高度抬升
-#define PICK_SAFE_LIFT_HEIGHT_MM    210.0f   // 抓取后抬升到的绝对高度（安全高度）
+#define PICK_SAFE_LIFT_HEIGHT_MM    250.0f   // 抓取后抬升到的绝对高度（安全高度）
 #define PICK_PITCH_DEG              -90.0f   // 抓取时俯仰角（垂直向下）
 
 // 注意：抬升采用分段策略（避免远距离低位置时IK无解）
@@ -37,7 +37,7 @@
 /* ========== 放置点坐标 ========== */
 #define PLACE_POINT_X_MM            0.0f
 #define PLACE_POINT_Y_MM            -400.0f
-#define PLACE_POINT_Z_MM            -200.0f
+#define PLACE_POINT_Z_MM            -100.0f
 
 /* ========== 运动控制参数 ========== */
 #define FOLLOW_MODE_UPDATE_MS       200     // 跟随模式更新周期
