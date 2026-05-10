@@ -55,4 +55,13 @@ void My_UART_Init(void);
  */
 void uart_RX_decode(UART_HandleTypeDef *huart, ProtocolHandler *protocolHandler);
 
+/**
+ * @brief 模拟视觉坐标输入（用于无相机调试）
+ * @param[in] cam_x 相机X坐标 (cm)
+ * @param[in] cam_y 相机Y坐标 (cm)
+ * @param[in] cam_z 相机Z坐标 (cm)
+ * @note 此函数模拟真实的视觉数据接收，用于在没有相机时调试
+ */
+void Simulate_VisionCoordinates(float cam_x, float cam_y, float cam_z);
+
 #endif // __MYUART_H

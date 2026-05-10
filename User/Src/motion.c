@@ -489,7 +489,7 @@ void Calculate_CameraToArm(float cam_x, float cam_y, float cam_z,
     // 机械臂Z = -相机Y'
     *arm_x = -cam_x_rot * K_COORD_SCALE_CM_TO_MM + K_ARM_X_OFFSET_MM;
     *arm_y = -cam_z_rot * K_COORD_SCALE_CM_TO_MM - K_ARM_Y_OFFSET_MM + MOTION_Y_CALIB_BIAS_MM;
-    *arm_z = -cam_y_rot * K_COORD_SCALE_CM_TO_MM - K_ARM_Z_OFFSET_MM - 180.0f;
+    *arm_z = -cam_y_rot * K_COORD_SCALE_CM_TO_MM - K_ARM_Z_OFFSET_MM - 60.0f;
 }
 
 

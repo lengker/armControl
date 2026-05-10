@@ -163,8 +163,32 @@ static void parse_text_command(char* cmd) {
         printf("mode <auto|test|follow> - Switch work mode\r\n");
         printf("pump <on|off>           - Control pump\r\n");
         printf("reset                   - Software reset\r\n");
+        printf("vision <x> <y> <z>      - Simulate vision coordinates (cm)\r\n");
+        printf("                         Example: vision 0.1 2.9 22.0\r\n");
         printf("help                    - Show this help\r\n");
         printf("==========================\r\n\r\n");
+    }
+    // vision 命令：模拟视觉坐标 vision <x> <y> <z>
+    else if (strcmp(token, "vision") == 0) {
+        char* x_str = strtok(NULL, " \r\n");
+        char* y_str = strtok(NULL, " \r\n");
+        char* z_str = strtok(NULL, " \r\n");
+        
+        if (x_str && y_str && z_str) {
+            float cam_x = atof(x_str);
+            float cam_y = atof(y_str);
+            float cam_z = atof(z_str);
+            
+            printf("[CMD] Simulating vision coordinates: Cam(%.1f, %.1f, %.1f)cm\r\n", 
+                   cam_x, cam_y, cam_z);
+            
+            // 调用模拟视觉坐标函数
+            Simulate_VisionCoordinates(cam_x, cam_y, cam_z);
+        } else {
+            printf("[CMD] Usage: vision <x> <y> <z>\r\n");
+            printf("[CMD] Example: vision 0.1 2.9 22.0\r\n");
+            printf("[CMD] Units: centimeters (cm)\r\n");
+        }
     }
     // 未知命令
     else {
@@ -337,6 +361,65 @@ void VOFA_Callback(uint8_t* buf) {
     default:
         LOG_W(TAG, "VOFA: Unknown ID 0x%02X", buf[1]);
         break;
+    }
+}
+
+/**
+ * @brief 模拟视觉坐标输入（用于无相机调试）
+ * @param[in] cam_x 相机X坐标 (cm)
+ * @param[in] cam_y 相机Y坐标 (cm)
+ * @param[in] cam_z 相机Z坐标 (cm)
+ * @note 此函数模拟真实的视觉数据接收，用于在没有相机时调试
+ */
+void Simulate_VisionCoordinates(float cam_x, float cam_y, float cam_z) {
+    LOG_I(TAG, "Simulating vision coordinates: Cam(%.1f, %.1f, %.1f)cm", 
+          cam_x, cam_y, cam_z);
+    
+    // 保存原始相机数据
+    g_system.camera.raw.x = cam_x;
+    g_system.camera.raw.y = cam_y;
+    g_system.camera.raw.z = cam_z;
+    g_system.camera.timestamp = osKernelGetTickCount();
+    g_system.camera.valid = true;
+
+    // 从相机坐标系转换到机械臂坐标系
+    float arm_x, arm_y, arm_z;
+    Calculate_CameraToArm(cam_x, cam_y, cam_z, &arm_x, &arm_y, &arm_z);
+    
+    // 保存转换后的坐标
+    g_system.camera.converted.x = arm_x;
+    g_system.camera.converted.y = arm_y;
+    g_system.camera.converted.z = arm_z;
+
+    // 打印模拟数据
+    printf("\r\n[Vision-SIM] 模拟视觉数据: Cam(%.1f, %.1f, %.1f)cm\r\n", 
+           cam_x, cam_y, cam_z);
+    printf("[Vision-SIM] 转换后目标: Arm(%.1f, %.1f, %.1f)mm\r\n", 
+           arm_x, arm_y, arm_z);
+
+    // 逻辑处理（与真实视觉数据相同）
+    if (g_system.sm.current_state == STATE_IDLE) {
+        // 如果机械臂当前没事干
+        if (g_system.work_mode == WORK_MODE_FOLLOW) {
+            // 跟随模式：直接更新目标坐标
+            g_system.arm_target.target.x = arm_x;
+            g_system.arm_target.target.y = arm_y;
+            g_system.arm_target.target.z = arm_z;
+            g_system.arm_target.timestamp = osKernelGetTickCount();
+            LOG_D(TAG, "Follow mode: target updated (simulated)");
+            
+        } else if (g_system.work_mode == WORK_MODE_AUTO) {
+            // 自动模式：保存箱子坐标并触发抓取流程
+            g_system.mission.box.x = arm_x;
+            g_system.mission.box.y = arm_y;
+            g_system.mission.box.z = arm_z;
+            
+            LOG_I(TAG, "Auto mode: Box detected (simulated), starting mission");
+            StateMachine_Transition(STATE_MOVE_TO_BOX1);
+        }
+    } else {
+        LOG_D(TAG, "Simulated vision data received but system busy (state=%s)", 
+              StateMachine_GetStateName(g_system.sm.current_state));
     }
 }
 

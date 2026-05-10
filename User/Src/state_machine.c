@@ -446,15 +446,15 @@ void State_MoveToPlace(void) {
     // 计算放置预备点坐标
     float place_approach_x = g_system.mission.place.x;
     float place_approach_y = g_system.mission.place.y;
-    float place_approach_z = g_system.mission.place.z + PICK_APPROACH_OFFSET_Z_MM;
+    float place_approach_z = g_system.mission.place.z + PLACE_APPROACH_OFFSET_Z_MM;
     
     printf("放置预备点: X=%.1f, Y=%.1f, Z=%.1f\r\n", 
-           place_approach_x, place_approach_y, place_approach_z);
+           place_approach_x, place_approach_y, PICK_SAFE_LIFT_HEIGHT_MM);
     printf("\n→ 移动到放置预备点\r\n");
     
     int ret = Motion_MoveToXYZ_RuckigSmooth(
         place_approach_x, place_approach_y, place_approach_z,
-        PICK_PITCH_DEG, 2.0f
+        PICK_PITCH_DEG, MOTION_PLACE_DURATION_S
     );
     
     if (ret == 0) {
@@ -470,29 +470,64 @@ void State_MoveToPlace(void) {
 
 /**
  * @brief 释放箱子状态处理
- * @note 下压到放置点，关闭气泵，抬升，回零
+ * @note 分阶段放置：先转到一侧（保持Z高度），再下压放置，到达设定Z值后关闭气泵
  */
 void State_ReleaseBox(void) {
     printf("\r\n");
     printf("╔════════════════════════════════════════╗\r\n");
-    printf("║  阶段5: 释放箱子                      ║\r\n");
+    printf("║  阶段5: 释放箱子（分阶段）            ║\r\n");
     printf("╚════════════════════════════════════════╝\r\n");
     
-    // 5.1 下压到放置点
+    // 获取放置点坐标
     float place_x = g_system.mission.place.x;
     float place_y = g_system.mission.place.y;
     float place_z = g_system.mission.place.z;
     
-    printf("放置点: X=%.1f, Y=%.1f, Z=%.1f\r\n", place_x, place_y, place_z);
-    printf("\n→ 下降到放置点\r\n");
+    printf("目标放置点: X=%.1f, Y=%.1f, Z=%.1f\r\n", place_x, place_y, place_z);
+    
+    // ========== 阶段5.1: 先转到一侧（保持当前Z高度） ==========
+    printf("\n╔════════════════════════════════════════╗\r\n");
+    printf("║  阶段5.1: 水平移动到放置点上方         ║\r\n");
+    printf("╚════════════════════════════════════════╝\r\n");
+    
+    // 获取当前Z高度（从安全高度开始）
+    float current_z = PICK_SAFE_LIFT_HEIGHT_MM;  // 从安全高度开始
+    
+    // 水平移动到放置点上方（保持Z高度不变）
+    printf("→ 水平移动到放置点上方 (保持Z=%.1f)\r\n", current_z);
+    printf("目标: X=%.1f, Y=%.1f, Z=%.1f\r\n", place_x, place_y, current_z);
     
     int ret = Motion_MoveToXYZ_RuckigSmooth(
-        place_x, place_y, place_z,
-        PICK_PITCH_DEG, 2.0f
+        place_x, place_y, current_z,
+        PICK_PITCH_DEG, MOTION_PLACE_DURATION_S
     );
     
     if (ret != 0) {
-        printf("[错误] 下降失败\r\n");
+        printf("[错误] 水平移动失败, ret=%d\r\n", ret);
+        Pump_Off();
+        g_system.status.pump_on = false;
+        StateMachine_Reset(false);
+        return;
+    }
+    
+    printf("✓ 到达放置点上方\r\n");
+    osDelay(500);
+    
+    // ========== 阶段5.2: 下压到放置点 ==========
+    printf("\n╔════════════════════════════════════════╗\r\n");
+    printf("║  阶段5.2: 下压到放置点                 ║\r\n");
+    printf("╚════════════════════════════════════════╝\r\n");
+    
+    printf("→ 下压到放置点 Z=%.1f\r\n", place_z);
+    printf("目标: X=%.1f, Y=%.1f, Z=%.1f\r\n", place_x, place_y, place_z);
+    
+    ret = Motion_MoveToXYZ_RuckigSmooth(
+        place_x, place_y, place_z,
+        PICK_PITCH_DEG, MOTION_PLACE_DURATION_S
+    );
+    
+    if (ret != 0) {
+        printf("[错误] 下压失败, ret=%d\r\n", ret);
         Pump_Off();
         g_system.status.pump_on = false;
         StateMachine_Reset(false);
@@ -500,40 +535,73 @@ void State_ReleaseBox(void) {
     }
     
     printf("✓ 到达放置点\r\n");
+    osDelay(500);
     
-    // 5.2 关闭气泵
+    // ========== 阶段5.3: 到达设定Z值后关闭气泵 ==========
+    printf("\n╔════════════════════════════════════════╗\r\n");
+    printf("║  阶段5.3: 释放箱子                     ║\r\n");
+    printf("╚════════════════════════════════════════╝\r\n");
+    
+    printf("→ 等待物体稳定...\r\n");
     osDelay(PUMP_OFF_DELAY_MS);
-    printf("\n→ 关闭气泵\r\n");
+    
+    printf("→ 关闭气泵\r\n");
     Pump_Off();
     g_system.status.pump_on = false;
+    
+    // 等待确认物体稳固落地
+    printf("→ 等待物体稳固落地...\r\n");
     osDelay(RELEASE_LIFT_DELAY_MS);
-    printf("✓ 气泵已关闭\r\n");
+    printf("✓ 气泵已关闭，物体已释放\r\n");
     
-    // 5.3 抬升
-    float lift_x = place_x;
-    float lift_y = place_y;
-    float lift_z = place_z + PICK_APPROACH_OFFSET_Z_MM;
+    // ========== 阶段5.4: 抬升离开 ==========
+    printf("\n╔════════════════════════════════════════╗\r\n");
+    printf("║  阶段5.4: 抬升离开                     ║\r\n");
+    printf("╚════════════════════════════════════════╝\r\n");
     
-    printf("\n→ 抬升到 Z=%.1f\r\n", lift_z);
+    // 先小幅抬升（避免碰撞）
+    float lift1_z = place_z + PLACE_FIRST_LIFT_MM;
+    printf("→ 第一段抬升: Z=%.1f (当前位置+%.1fmm)\r\n", lift1_z, PLACE_FIRST_LIFT_MM);
     
     ret = Motion_MoveToXYZ_RuckigSmooth(
-        lift_x, lift_y, lift_z,
+        place_x, place_y, lift1_z,
         PICK_PITCH_DEG, 2.0f
     );
     
     if (ret != 0) {
-        printf("[警告] 抬升失败\r\n");
+        printf("[警告] 第一段抬升失败\r\n");
     } else {
-        printf("✓ 已抬升\r\n");
+        printf("✓ 第一段抬升完成\r\n");
     }
+    osDelay(500);
     
-    // 5.4 回零
-    printf("\n→ 回零中...\r\n");
+    // 抬升到安全高度
+    float lift2_z = PLACE_SAFE_LIFT_HEIGHT_MM;
+    printf("→ 第二段抬升: 到达安全高度 Z=%.1f\r\n", lift2_z);
+    
+    ret = Motion_MoveToXYZ_RuckigSmooth(
+        place_x, place_y, lift2_z,
+        PICK_PITCH_DEG, 2.0f
+    );
+    
+    if (ret != 0) {
+        printf("[警告] 第二段抬升失败\r\n");
+    } else {
+        printf("✓ 到达安全高度\r\n");
+    }
+    osDelay(500);
+    
+    // ========== 阶段5.5: 回零 ==========
+    printf("\n╔════════════════════════════════════════╗\r\n");
+    printf("║  阶段5.5: 回到初始位置                 ║\r\n");
+    printf("╚════════════════════════════════════════╝\r\n");
+    
+    printf("→ 回零中...\r\n");
     Motion_SetHome();
     osDelay(MOTOR_READY_DELAY_MS);
     printf("✓ 已回到初始位置\r\n");
     
-    // 5.5 任务完成
+    // ========== 任务完成 ==========
     printf("\r\n");
     printf("╔════════════════════════════════════════╗\r\n");
     printf("║  ✓ 任务完成！                         ║\r\n");
