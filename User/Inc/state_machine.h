@@ -18,7 +18,7 @@
 /* ========== 状态机配置参数 ========== */
 #define SM_TIMEOUT_IDLE_MS          60000   /**< 待机状态超时 (60s) */
 #define SM_TIMEOUT_MOVE_MS          10000   /**< 移动状态超时 (10s) */
-#define SM_TIMEOUT_GRAB_MS          5000    /**< 抓取状态超时 (5s) */
+#define SM_TIMEOUT_GRAB_MS          15000    /**< 抓取状态超时 (5s) */
 #define SM_TIMEOUT_LIFT_MS          5000    /**< 抬升状态超时 (5s) */
 #define SM_TIMEOUT_PLACE_MS         10000   /**< 放置状态超时 (10s) */
 #define SM_TIMEOUT_RELEASE_MS       5000    /**< 释放状态超时 (5s) */
