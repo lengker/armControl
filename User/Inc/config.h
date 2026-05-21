@@ -25,6 +25,9 @@
 #define PLACE_FIRST_LIFT_MM         50.0f    // 放置后第一段抬升高度（避免碰撞）
 #define PLACE_SAFE_LIFT_HEIGHT_MM   210.0f   // 放置后抬升到的绝对安全高度
 
+/* ========== 圆弧运动参数 ========== */
+#define ARC_HEIGHT_MM               100.0f   // 圆弧凸起高度（正值向外凸，避免碰撞）
+
 /* ========== 运动速度参数（超慢速调试模式） ========== */
 #define MOTION_APPROACH_DURATION_S  3.0f   // 移动到预备点的时间（秒）- 超慢速观察
 #define MOTION_GRAB_DURATION_S      3.0f   // 下压到抓取点的时间（秒）- 超慢速观察

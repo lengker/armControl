@@ -6,7 +6,13 @@
 #include <math.h>
 #include <stdio.h>
 #include "cmsis_os2.h" // 包含系统延时
+#include "config.h"
 #include "logger.h"
+
+/* ========== 数学常数 ========== */
+#ifndef M_PI
+#define M_PI 3.14159265358979323846f
+#endif
 
 /* ========== 全局PID控制器 ========== */
 PID_Controller_t roll_pid = {1.5f, 0.05f, 0.3f, 0, 0};    // Roll稳定增益
@@ -24,9 +30,9 @@ volatile uint8_t motion_stream_active = 0;
 float current_arm_x = 235.0f;
 float current_arm_y = 0.0f;
 float current_arm_z = 240.0f; //350-110
-static float current_joint_0 = 0.0f;
-static float current_joint_1 = 90.0f;
-static float current_joint_2 = 0.0f;
+float current_joint_0 = 0.0f;
+float current_joint_1 = 90.0f;
+float current_joint_2 = 0.0f;
 
 /**
  * @brief 初始化稳定控制系统
@@ -488,7 +494,7 @@ void Calculate_CameraToArm(float cam_x, float cam_y, float cam_z,
     // 机械臂Y = -相机Z'
     // 机械臂Z = -相机Y'
     *arm_x = -cam_x_rot * K_COORD_SCALE_CM_TO_MM + K_ARM_X_OFFSET_MM;
-    *arm_y = -cam_z_rot * K_COORD_SCALE_CM_TO_MM - K_ARM_Y_OFFSET_MM + MOTION_Y_CALIB_BIAS_MM;
+    *arm_y = -cam_z_rot * K_COORD_SCALE_CM_TO_MM - K_ARM_Y_OFFSET_MM + MOTION_Y_CALIB_BIAS_MM +10.0f;
     *arm_z = -cam_y_rot * K_COORD_SCALE_CM_TO_MM - K_ARM_Z_OFFSET_MM - 60.0f;
 }
 
@@ -546,4 +552,122 @@ void Motion_TestSingleMotor(uint8_t motor_id, float angle) {
     float arm_angle_inner = 180.0f - angle_diff;
     printf("角度差: %.1f°, 大小臂内角: %.1f°\r\n", angle_diff, arm_angle_inner);
     printf("========================================\r\n");
+}
+
+/**
+ * @brief 圆弧运动：从当前点画圆弧到目标点（连续轨迹，真正丝滑）
+ * @param end_x 目标点X坐标 (mm)
+ * @param end_y 目标点Y坐标 (mm)
+ * @param end_z 目标点Z坐标 (mm)
+ * @param arc_height 圆弧凸起高度 (mm，正值向外凸，负值向内凹)
+ * @return 0: 成功; -1: 失败
+ * @note 使用二次贝塞尔曲线生成圆弧轨迹，连续下发实现丝滑运动
+ */
+int Motion_MoveArcToXYZ(float end_x, float end_y, float end_z, float arc_height)
+{
+    printf("\r\n========== 圆弧运动（连续轨迹） ==========\r\n");
+    
+    // 获取当前位置
+    float start_x = current_arm_x;
+    float start_y = current_arm_y;
+    float start_z = current_arm_z;
+    
+    printf("起点: X=%.1f, Y=%.1f, Z=%.1f\r\n", start_x, start_y, start_z);
+    printf("终点: X=%.1f, Y=%.1f, Z=%.1f\r\n", end_x, end_y, end_z);
+    printf("圆弧凸起: %.1fmm\r\n", arc_height);
+    
+    // 计算中点
+    float mid_x = (start_x + end_x) / 2.0f;
+    float mid_y = (start_y + end_y) / 2.0f;
+    float mid_z = (start_z + end_z) / 2.0f;
+    
+    // 计算垂直于起点-终点连线的方向向量
+    float dx = end_x - start_x;
+    float dy = end_y - start_y;
+    float dz = end_z - start_z;
+    float distance = sqrtf(dx*dx + dy*dy);
+    
+    if (distance < 1.0f) {
+        printf("[提示] 起点和终点距离太近，使用直线运动\r\n");
+        return Motion_MoveToXYZ_RuckigSmooth(end_x, end_y, end_z, PICK_PITCH_DEG, 0.0f);
+    }
+    
+    // 垂直方向（顺时针90度旋转，向外凸）
+    float perp_x = dy / distance;
+    float perp_y = -dx / distance;
+    
+    // 圆弧控制点（用于二次贝塞尔曲线）
+    float control_x = mid_x + perp_x * arc_height;
+    float control_y = mid_y + perp_y * arc_height;
+    float control_z = mid_z;
+    
+    printf("控制点: X=%.1f, Y=%.1f, Z=%.1f\r\n", control_x, control_y, control_z);
+    
+    // 估算总运动时间（基于距离，使用更快的速度）
+    float total_distance = distance * 1.2f;  // 圆弧比直线长约20%
+    float duration_s = total_distance / 400.0f;  // 平均速度400mm/s（加快一倍）
+    if (duration_s < 0.5f) duration_s = 0.5f;
+    if (duration_s > 3.0f) duration_s = 3.0f;
+    
+    printf("预估运动时间: %.1f秒\r\n", duration_s);
+    printf("============================\r\n");
+    
+    // 设定控制周期 (50ms，减少打印和计算频率)
+    const uint32_t step_ms = 10;
+    int total_steps = (int)(duration_s * 1000.0f / step_ms);
+    if(total_steps < 1) total_steps = 1;
+    
+    printf("\n→ 开始圆弧运动（%d步，%.1f秒）\r\n", total_steps, duration_s);
+    
+    // 开始插补循环
+    for(int i = 1; i <= total_steps; i++) {
+        float tau = (float)i / (float)total_steps;
+        
+        // 二次贝塞尔曲线公式：
+        // B(t) = (1-t)²*P0 + 2*(1-t)*t*P1 + t²*P2
+        float t2 = tau * tau;
+        float mt = 1.0f - tau;
+        float mt2 = mt * mt;
+        
+        float cur_x = mt2 * start_x + 2.0f * mt * tau * control_x + t2 * end_x;
+        float cur_y = mt2 * start_y + 2.0f * mt * tau * control_y + t2 * end_y;
+        float cur_z = mt2 * start_z + 2.0f * mt * tau * control_z + t2 * end_z;
+        
+        // 逆运动学解算
+        JointAngles_t ik_result;
+        if (inverse_kinematics(cur_x, cur_y, cur_z, PICK_PITCH_DEG, &ik_result) == 0) {
+            // 应用关节角度限位保护（不打印）
+            ik_result = optimize_and_limit_angles(ik_result, current_joint_0);
+            
+            // 连续下发控制指令（使用高速度让电机跟随轨迹）
+            set_angle(ID_BASE, ik_result.theta0, 50.0f, 30.0f, 1);
+            set_angle(ID_BIG, ik_result.theta1, 50.0f, 30.0f, 1);
+            set_angle(ID_SMALL, -ik_result.theta2, 50.0f, 30.0f, 1);  // 注意：电机3角度取反
+            
+            // 更新记忆坐标
+            current_arm_x = cur_x;
+            current_arm_y = cur_y;
+            current_arm_z = cur_z;
+            current_joint_0 = ik_result.theta0;
+            current_joint_1 = ik_result.theta1;
+            current_joint_2 = ik_result.theta2;
+            
+            // 只在关键点打印进度（减少打印频率）
+            if (i == 1 || i == total_steps/4 || i == total_steps/2 || 
+                i == total_steps*3/4 || i == total_steps) {
+                float progress = tau * 100.0f;
+                printf("  [%.0f%%] X=%.1f Y=%.1f Z=%.1f\r\n",
+                       progress, cur_x, cur_y, cur_z);
+            }
+        } else {
+            printf("[错误] 圆弧运动IK无解: X=%.1f, Y=%.1f, Z=%.1f\r\n", cur_x, cur_y, cur_z);
+            return -1; // 运动学无解，立刻中断
+        }
+        
+        // 延时等待电机转到位
+        osDelay(step_ms);
+    }
+    
+    printf("\r\n✓ 圆弧运动完成\r\n");
+    return 0;
 }

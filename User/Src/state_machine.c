@@ -13,6 +13,15 @@
 #include "motion.h"
 #include "pump.h"
 #include "cmsis_os2.h"
+#include <math.h>
+
+#include "DrEmpower_can.h"
+#include "motion.h"
+
+/* ========== 数学常数 ========== */
+#ifndef M_PI
+#define M_PI 3.14159265358979323846f
+#endif
 
 /* ========== 日志标签 ========== */
 #define TAG "StateMachine"
@@ -247,10 +256,8 @@ void State_Idle(void) {
  */
 void State_MoveToBox(void) {
     printf("\r\n");
-    printf("╔════════════════════════════════════════╗\r\n");
-    printf("║  阶段1: 移动到箱子上方                ║\r\n");
-    printf("╚════════════════════════════════════════╝\r\n");
-    
+    printf("════════════════════阶段1: 移动到箱子上方════════════════════\r\n");
+
     // 计算预备点坐标（箱子上方 + 偏移）
     float approach_x = g_system.mission.box.x;
     float approach_y = g_system.mission.box.y;
@@ -417,7 +424,7 @@ void State_GrabBox(void) {
 
 /**
  * @brief 抬升箱子状态处理
- * @note 回到初始位置（安全姿态）
+ * @note 分步回到初始位置：先转底座到0°，再收大小臂
  */
 void State_LiftBox(void) {
     printf("\r\n");
@@ -425,11 +432,41 @@ void State_LiftBox(void) {
     printf("║  阶段3: 回到初始位置                  ║\r\n");
     printf("╚════════════════════════════════════════╝\r\n");
     
-    printf("→ 回零中...\r\n");
-    Motion_SetHome();
-    osDelay(MOTOR_READY_DELAY_MS + 500); // 回零需要更长时间
+    // 当前位置（抓取后抬升到安全高度）
+    printf("当前位置: X=%.1f, Y=%.1f, Z=%.1f\r\n", 
+           current_arm_x, current_arm_y, current_arm_z);
     
+    // ========== 步骤1: 只转底座到0°，保持大小臂不动 ==========
+    printf("\n→ 步骤1: 转底座到0°（保持大小臂不动）\r\n");
+    
+    // 获取当前关节角度（从motion.c的全局变量）
+    // 只改变底座角度，大小臂保持不变
+    set_angle(ID_BASE, 0.0f, 30.0f, 20.0f, 1);  // 底座转到0°
+    
+    // 等待底座转到位
+    osDelay(2000);  // 给足够时间让底座转到0°
+    printf("✓ 底座已转到0°\r\n");
+    
+    // ========== 步骤2: 稍微收一点大小臂，回到初始位置 ==========
+    printf("\n→ 步骤2: 收大小臂回初始位置\r\n");
+    
+    // 初始位置的关节角度：底座0°，大臂90°，小臂0°
+    set_angle(ID_BASE, 0.0f, 20.0f, 20.0f, 1);
+    set_angle(ID_BIG, 90.0f, 20.0f, 20.0f, 1);
+    set_angle(ID_SMALL, 0.0f, 20.0f, 20.0f, 1);
+    
+    // 等待电机到位
+    osDelay(MOTOR_READY_DELAY_MS);
     printf("✓ 已回到初始位置\r\n");
+    
+    // 更新记忆坐标
+    current_joint_0 = 0.0f;
+    current_joint_1 = 90.0f;
+    current_joint_2 = 0.0f;
+    current_arm_x = 235.0f;
+    current_arm_y = 0.0f;
+    current_arm_z = 240.0f;
+    
     StateMachine_Transition(STATE_MOVE_TO_PLACE);
 }
 

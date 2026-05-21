@@ -127,6 +127,15 @@ extern PID_Controller_t roll_pid;   /**< Roll轴PID控制器 */
 extern PID_Controller_t pitch_pid;  /**< Pitch轴PID控制器 */
 extern volatile uint8_t motion_stream_active; /**< 运动流激活标志 */
 
+/* ========== 坐标记忆变量 ========== */
+extern float current_arm_x;  /**< 当前机械臂X坐标 (mm) */
+extern float current_arm_y;  /**< 当前机械臂Y坐标 (mm) */
+extern float current_arm_z;  /**< 当前机械臂Z坐标 (mm) */
+
+extern float current_joint_0;
+extern float current_joint_1;
+extern float current_joint_2;
+
 /* ========== 函数声明 ========== */
 
 /**
@@ -221,5 +230,17 @@ void Calculate_CameraToArm(float cam_x, float cam_y, float cam_z,
  * @note 用于验证角度定义和FK正解
  */
 void Motion_TestSingleMotor(uint8_t motor_id, float angle);
+
+/**
+ * @brief 圆弧运动：从当前点画圆弧到目标点（使用Ruckig平滑轨迹）
+ * @param[in] end_x 目标点X坐标 (mm)
+ * @param[in] end_y 目标点Y坐标 (mm)
+ * @param[in] end_z 目标点Z坐标 (mm)
+ * @param[in] arc_height 圆弧凸起高度 (mm，正值向外凸，负值向内凹)
+ * @return 0: 成功; -1: 失败
+ * @note 在水平面内画圆弧，通过arc_height控制圆弧的凸起程度
+ *       使用Ruckig生成平滑轨迹，每个点都经过IK解算
+ */
+int Motion_MoveArcToXYZ(float end_x, float end_y, float end_z, float arc_height);
 
 #endif // MOTION_H

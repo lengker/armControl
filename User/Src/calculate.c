@@ -8,7 +8,7 @@
  * ============================================================================== */
 
 /* 是否开启解算过程中的调试打印 (1:开启, 0:关闭) */
-#define DEBUG_KINEMATICS 1
+#define DEBUG_KINEMATICS 0
 /* 机械臂几何参数 (单位: mm) */
 // 原点在大臂转轴中心处
 #define ARM_L1      350.00f  // 大臂长度 (mm)
@@ -169,8 +169,11 @@ JointAngles_t optimize_and_limit_angles(JointAngles_t target_input, float curren
 {
     JointAngles_t safe_angles;
     
+    // 只在调试模式下打印（通过宏控制）
+    #if DEBUG_KINEMATICS == 1
     printf("[限位前] Th0=%.1f, Th1=%.1f, Th2=%.1f\r\n",
            target_input.theta0, target_input.theta1, target_input.theta2);
+    #endif
     
     // 1. 关节0：最短路径优化
     safe_angles.theta0 = find_shortest_path(target_input.theta0, current_theta0);
@@ -185,8 +188,10 @@ JointAngles_t optimize_and_limit_angles(JointAngles_t target_input, float curren
     float angle_diff = fabsf(safe_angles.theta2 - safe_angles.theta1);
     float arm_angle_inner = 180.0f - angle_diff;
     
+    #if DEBUG_KINEMATICS == 1
     printf("[夹角检查] 角度差=%.1f°, 内角=%.1f° (范围: %.1f°~%.1f°)\r\n", 
            angle_diff, arm_angle_inner, ARM_ANGLE_MIN, ARM_ANGLE_MAX);
+    #endif
     
     if (arm_angle_inner < ARM_ANGLE_MIN) {
         // 内角太小（过度折叠），需要减小角度差
@@ -198,8 +203,10 @@ JointAngles_t optimize_and_limit_angles(JointAngles_t target_input, float curren
             // theta1更大，增大theta2
             safe_angles.theta2 = safe_angles.theta1 - target_diff;
         }
+        #if DEBUG_KINEMATICS == 1
         printf("[夹角限位] 内角过小，调整theta2: %.1f -> %.1f\r\n", 
                target_input.theta2, safe_angles.theta2);
+        #endif
     }
     else if (arm_angle_inner > ARM_ANGLE_MAX) {
         // 内角太大（过度伸展），需要增大角度差
@@ -211,15 +218,19 @@ JointAngles_t optimize_and_limit_angles(JointAngles_t target_input, float curren
             // theta1更大，减小theta2
             safe_angles.theta2 = safe_angles.theta1 - target_diff;
         }
+        #if DEBUG_KINEMATICS == 1
         printf("[夹角限位] 内角过大，调整theta2: %.1f -> %.1f\r\n", 
                target_input.theta2, safe_angles.theta2);
+        #endif
     }
     
     // 再次确保 theta2 在其机械范围内
     safe_angles.theta2 = clamp_float(safe_angles.theta2, J2_MIN, J2_MAX);
     
+    #if DEBUG_KINEMATICS == 1
     printf("[限位后] Th0=%.1f, Th1=%.1f, Th2=%.1f\r\n",
            safe_angles.theta0, safe_angles.theta1, safe_angles.theta2);
+    #endif
     
     return safe_angles;
 }
