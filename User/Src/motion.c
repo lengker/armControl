@@ -383,11 +383,9 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
     uint32_t last_print_time = osKernelGetTickCount();
     const uint32_t print_interval_ms = 1000;  // 每1秒打印一次
     
-    printf("\r\n========== 开始运动 ==========\r\n");
-    printf("目标: X=%.1f, Y=%.1f, Z=%.1f\r\n", x, y, z);
-    printf("目标角度: Th0=%.1f°, Th1=%.1f°, Th2=%.1f°\r\n", qT[0], qT[1], qT[2]);
-    printf("起始角度: Th0=%.1f°, Th1=%.1f°, Th2=%.1f°\r\n", q0[0], q0[1], q0[2]);
-    printf("=============================\r\n");
+    // printf("\r\n========== 开始运动 ==========\r\n");
+    // printf("起始角度: Th0=%.1f°, Th1=%.1f°, Th2=%.1f°\r\n", q0[0], q0[1], q0[2]);
+    // printf("=============================\r\n");
 
     motion_stream_active = 1;
     while (1) {
@@ -428,12 +426,11 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
             float final_angle_diff = fabsf(q_cmd[2] - q_cmd[1]);
             float final_arm_angle = 180.0f - final_angle_diff;
             
-            printf("\r\n========== 运动完成 ==========\r\n");
-            printf("最终角度: Th0=%.1f°, Th1=%.1f°, Th2=%.1f°\r\n", q_cmd[0], q_cmd[1], q_cmd[2]);
-            printf("大小臂夹角: %.1f°\r\n", final_arm_angle);
-            printf("末端位置: X=%.1f, Y=%.1f, Z=%.1f\r\n", final_x, final_y, final_z);
-            printf("总用时: %.2f秒\r\n", (float)loop_count * dt_s);
-            printf("=============================\r\n");
+            // printf("\r\n========== 运动完成 ==========\r\n");
+            // printf("最终角度: Th0=%.1f°, Th1=%.1f°, Th2=%.1f°\r\n", q_cmd[0], q_cmd[1], q_cmd[2]);
+            // printf("大小臂夹角: %.1f°\r\n", final_arm_angle);
+            // printf("末端位置: X=%.1f, Y=%.1f, Z=%.1f\r\n", final_x, final_y, final_z);
+            // printf("=============================\r\n");
             break;
         }
         if (st < 0) {

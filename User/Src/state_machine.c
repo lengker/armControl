@@ -298,10 +298,7 @@ void State_MoveToBox(void) {
 
         switch (step) {
         case 0:
-            printf("\r\n");
-            printf("════════════════════阶段1: 移动到箱子上方════════════════════\r\n");
-            printf("箱子位置: X=%.1f, Y=%.1f, Z=%.1f\r\n", g_system.mission.box.x, g_system.mission.box.y, g_system.mission.box.z);
-            printf("预备点: X=%.1f, Y=%.1f, Z=%.1f\r\n", approach_x, approach_y, approach_z);
+            printf("\r\n--- 阶段1: 前往箱子 (%.1f, %.1f) ---\r\n", approach_x, approach_y);
 
             // 先抬高到安全高度（避免碰撞）
             if (current_arm_z < safe_z && approach_z < safe_z) {
@@ -359,9 +356,7 @@ void State_GrabBox(void) {
 
         switch (step) {
         case 0: // 下降到抓取点
-            printf("\r\n═══════════════════阶段2: 抓取箱子═════════════════════\r\n");
-            printf("抓取点: X=%.1f, Y=%.1f, Z=%.1f\r\n", grab_x, grab_y, grab_z);
-            printf("\n→ 下降到抓取点\r\n");
+            printf("\r\n--- 阶段2: 抓取 Z=%.1f ---\r\n", grab_z);
 
             ret = Motion_MoveToXYZ_RuckigSmooth(grab_x, grab_y, grab_z, PICK_PITCH_DEG, MOTION_GRAB_DURATION_S);
             if (ret != 0) goto ERROR_HANDLER;
@@ -428,7 +423,7 @@ void State_GrabBox(void) {
     return;
 
 ERROR_HANDLER:
-    printf("[错误] 抓取失败\r\n");
+    printf("[错误] 阶段2失败\r\n");
     step = 0;
     Pump_Off();
     StateMachine_Reset(false);
@@ -449,8 +444,8 @@ void State_LiftBox(void) {
 
         switch (step) {
         case 0:
-            printf("\r\n═══════════════════阶段3: 回到初始位置═════════════════════\r\n");
-            printf("\n→ 步骤1: 转底座到0°（保持大小臂不动）\r\n");
+            printf("\r\n--- 阶段3: 回零 ---\r\n");
+            printf("→ 转底座至0°\r\n");
 
             // 使用大然库的梯形轨迹模式(mode=1)直接发送角度，60是速度，50是加速度
             set_angle(ID_BASE, 0.0f, 60.0f, 50.0f, 1);
@@ -467,7 +462,7 @@ void State_LiftBox(void) {
 
                 // 【硬件判断到位】判断底座是否到达0度(误差1度)
                 if (Check_Motor_Arrived(ID_BASE, 0.0f, 1.0f)) {
-                    printf("✓ 底座已转到0°\r\n");
+                    printf("✓ 底座到位\r\n");
 
                     // 因为只转了底座，需要更新当前坐标
                     current_joint_0 = 0.0f;
@@ -481,11 +476,11 @@ void State_LiftBox(void) {
             break;
 
         case 2:
-            printf("\n→ 步骤2: 收大小臂回初始位置\r\n");
+            printf("→ 收臂回初始点\r\n");
             // 为了平滑不撞机，使用 Ruckig 走直线回零，而不是生硬发角度
             int ret = Motion_MoveToXYZ_RuckigSmooth(235.0f, 0.0f, 240.0f, PICK_PITCH_DEG, 0);
             if (ret == 0) {
-                printf("✓ 已回到初始位置\r\n");
+                printf("✓ 已回零\r\n");
                 step = 0;
                 StateMachine_Transition(STATE_MOVE_TO_PLACE);
             } else {
@@ -523,12 +518,9 @@ void State_MoveToPlace(void) {
 
         switch (step) {
         case 0:
-            printf("\r\n╔════════════════════════════════════════╗\r\n");
-            printf("║  阶段4: 移动到放置点上方              ║\r\n");
-            printf("╚════════════════════════════════════════╝\r\n");
+            printf("\r\n--- 阶段4: 前往放置点上方 ---\r\n");
 
-            // 因为刚回零，当前Y=0。我们只改变X，让机械臂正向往外伸长，扩大回转半径避开相机
-            printf("→ 步骤1: 提前往外伸出以避让相机 (延伸至 X=%.1f)\r\n", SAFE_CLEARANCE_RADIUS);
+            printf("→ 1. 伸长避障 (X=%.1f)\r\n", SAFE_CLEARANCE_RADIUS);
             ret = Motion_MoveToXYZ_RuckigSmooth(SAFE_CLEARANCE_RADIUS, 0.0f, current_arm_z, PICK_PITCH_DEG, 2.0f);
             if (ret != 0) goto ERROR_HANDLER;
 
@@ -541,7 +533,7 @@ void State_MoveToPlace(void) {
             // 计算放置点在XY平面的夹角
             target_base_angle = atan2f(place_y, place_x) * (180.0f / M_PI);
 
-            printf("→ 步骤2: 仅转动底座对准方位 (目标角度: %.1f°)\r\n", target_base_angle);
+            printf("→ 2. 旋转底座对准 (%.1f°)\r\n", target_base_angle);
             // 发送梯形轨迹指令单独转底座
             set_angle(ID_BASE, target_base_angle, 60.0f, 50.0f, 1);
             polling_timer = osKernelGetTickCount();
@@ -571,7 +563,7 @@ void State_MoveToPlace(void) {
 
         case 3:
             // 底座转完后，调整大小臂，使末端伸出到达放置点正上方
-            printf("→ 步骤3: 调整大小臂到达放置点正上方\r\n");
+            printf("→ 3. 伸出大小臂\r\n");
             ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 0);
             if (ret == 0) {
                 printf("✓ 已到达放置点正上方\r\n");
@@ -586,7 +578,7 @@ void State_MoveToPlace(void) {
     return;
 
 ERROR_HANDLER:
-    printf("[错误] 移动到放置点失败, ret=%d\r\n", ret);
+    printf("[错误] 阶段4失败, ret=%d\r\n", ret);
     step = 0;
     Pump_Off();
     StateMachine_Reset(false);
@@ -612,7 +604,9 @@ void State_ReleaseBox(void) {
 
         switch (step) {
         case 0:
-            printf("\n→ 下压到放置点 Z=%.1f\r\n", place_z);
+            printf("\r\n--- 阶段5: 释放 Z=%.1f ---\r\n", place_z);
+
+            printf("→ 下压放置\r\n");
             ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, place_z, PICK_PITCH_DEG, MOTION_PLACE_DURATION_S);
             if (ret != 0) goto ERROR_HANDLER;
 
@@ -647,9 +641,7 @@ void State_ReleaseBox(void) {
             if (ret != 0) goto ERROR_HANDLER;
 
             // 全部任务完成
-            printf("\r\n╔════════════════════════════════════════╗\r\n");
-            printf("║  ✓ 任务完成！                         ║\r\n");
-            printf("╚════════════════════════════════════════╝\r\n");
+            printf("\r\n╔═════════════════ ✓ 任务完成 ═════════════════╗\r\n");
 
             step = 0;
             StateMachine_Reset(true);
@@ -659,7 +651,7 @@ void State_ReleaseBox(void) {
     return;
 
 ERROR_HANDLER:
-    printf("[错误] 释放过程失败\r\n");
+    printf("[错误] 阶段5失败\r\n");
     step = 0;
     Pump_Off();
     StateMachine_Reset(false);
