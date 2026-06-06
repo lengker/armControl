@@ -39,6 +39,16 @@ typedef struct {
 extern ProtocolHandler vofa_handler;   /**< USART1: VOFA调参协议 */
 extern ProtocolHandler vision_handler; /**< USART2: 视觉数据协议 */
 
+/**
+ * @brief 机械臂状态上报类型
+ */
+typedef enum {
+    ARM_REPORT_OUT_OF_LIMIT = 0x01,
+    ARM_REPORT_GRASPED      = 0x02,
+    ARM_REPORT_PLACED       = 0x03,
+    ARM_REPORT_ERROR        = 0xFF
+} ArmReportStatus_t;
+
 /* ========== 函数声明 ========== */
 
 /**
@@ -54,6 +64,28 @@ void My_UART_Init(void);
  * @note 在串口中断回调中调用
  */
 void uart_RX_decode(UART_HandleTypeDef *huart, ProtocolHandler *protocolHandler);
+
+/**
+ * @brief 通过 USART2 发送机械臂状态消息给小电脑
+ * @param[in] status 状态类型
+ * @param[in] detail 额外描述字符串，可以为空
+ */
+void UART2_ReportStatus(ArmReportStatus_t status, const char *detail);
+
+/**
+ * @brief 发送“超出限位，无法抓取”消息
+ */
+void UART2_Report_OutOfLimit(void);
+
+/**
+ * @brief 发送“已经抓稳，狗可以移动了”消息
+ */
+void UART2_Report_Grasped(void);
+
+/**
+ * @brief 发送“已经放下，狗可以移动了”消息
+ */
+void UART2_Report_Placed(void);
 
 /**
  * @brief 模拟视觉坐标输入（用于无相机调试）

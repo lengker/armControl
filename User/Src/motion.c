@@ -391,10 +391,11 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
     while (1) {
         const int st = RuckigSmooth_Step(q_cmd);
 
+        // 三轴指令以微秒级间隔同步发出，不能有物理相位差？
         set_angle(ID_BASE, q_cmd[0], 0.0f, tracking_bandwidth, 0);
-        osDelay(1);
+        //osDelay(1);
         set_angle(ID_BIG, q_cmd[1], 0.0f, tracking_bandwidth, 0);
-        osDelay(1);
+        //osDelay(1);
         set_angle(ID_SMALL, -q_cmd[2], 0.0f, tracking_bandwidth, 0);  // 注意：电机3角度取反
         
         // 【调试模式】每1秒打印当前状态

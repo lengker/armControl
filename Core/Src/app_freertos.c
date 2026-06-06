@@ -60,17 +60,14 @@ osThreadId_t CalculationTaskHandle;
 const osThreadAttr_t CalculationTask_attributes = {
   .name = "CalculationTask",
   .priority = (osPriority_t) osPriorityNormal,
-  // Ruckig C++ trajectory generation has high stack usage on first update().
-  .stack_size = 3072 * 4
+  .stack_size = 512 * 4
 };
 /* Definitions for PickAndPlace */
 osThreadId_t PickAndPlaceHandle;
 const osThreadAttr_t PickAndPlace_attributes = {
   .name = "PickAndPlace",
   .priority = (osPriority_t) osPriorityLow,
-  // Automatic pick-and-place path now runs IK + Ruckig + debug prints in this task.
-  // 1024*4 bytes is not enough and triggers stack overflow on the first motion step.
-  .stack_size = 4096 * 4
+  .stack_size = 128 * 4
 };
 /* Definitions for ImuTask */
 osThreadId_t ImuTaskHandle;
@@ -129,21 +126,12 @@ void MX_FREERTOS_Init(void) {
   /* Create the thread(s) */
   /* creation of CalculationTask */
   CalculationTaskHandle = osThreadNew(StartCalculationTask, NULL, &CalculationTask_attributes);
-  if (CalculationTaskHandle == NULL) {
-    printf("[RTOS] Create CalculationTask failed\r\n");
-  }
 
   /* creation of PickAndPlace */
   PickAndPlaceHandle = osThreadNew(StartPickAndPlace, NULL, &PickAndPlace_attributes);
-  if (PickAndPlaceHandle == NULL) {
-    printf("[RTOS] Create PickAndPlace failed\r\n");
-  }
 
   /* creation of ImuTask */
   ImuTaskHandle = osThreadNew(StartImuTask, NULL, &ImuTask_attributes);
-  if (ImuTaskHandle == NULL) {
-    printf("[RTOS] Create ImuTask failed\r\n");
-  }
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -164,12 +152,6 @@ extern osMessageQueueId_t AngleQueueHandle; /* 声明外部队列句柄 */
   * @retval None
   */
 /* USER CODE END Header_StartCalculationTask */
-/**
- * @brief  CalculationTask任务入口函数
- * @param  argument: 未使用
- * @retval None
- * @note   负责跟随模式下的实时运动控制
- */
 void StartCalculationTask(void *argument)
 {
   /* USER CODE BEGIN StartCalculationTask */
@@ -193,12 +175,6 @@ void StartCalculationTask(void *argument)
 * @retval None
 */
 /* USER CODE END Header_StartPickAndPlace */
-/**
- * @brief  PickAndPlace任务入口函数
- * @param  argument: 未使用
- * @retval None
- * @note   负责系统初始化和自动抓取流程
- */
 void StartPickAndPlace(void *argument)
 {
   /* USER CODE BEGIN StartPickAndPlace */
@@ -250,12 +226,6 @@ void StartPickAndPlace(void *argument)
 * @retval None
 */
 /* USER CODE END Header_StartImuTask */
-/**
- * @brief  ImuTask任务入口函数
- * @param  argument: 未使用
- * @retval None
- * @note   负责IMU数据采集和姿态稳定
- */
 void StartImuTask(void *argument)
 {
   /* USER CODE BEGIN StartImuTask */
@@ -273,3 +243,4 @@ void StartImuTask(void *argument)
 /* USER CODE BEGIN Application */
 
 /* USER CODE END Application */
+

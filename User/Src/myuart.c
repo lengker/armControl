@@ -59,6 +59,10 @@ uint8_t text_cmd_index = 0;
 ProtocolHandler vofa_handler;
 ProtocolHandler vision_handler;
 
+/* ========== UART2 发送缓冲区与状态 ========== */
+static uint8_t uart2_tx_buf[128];
+static volatile bool uart2_tx_busy = false;
+
 /* ========== 内部辅助函数：大端转float ========== */
 static float bytes_to_float_big_endian(uint8_t* b) {
     uint32_t u = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) |
@@ -196,6 +200,112 @@ static void parse_text_command(char* cmd) {
     }
 }
 
+
+/* 新增：二进制指令回调函数 */
+void DogCmd_Callback(uint8_t* buf) {
+    uint8_t cmd_id = buf[2];
+
+    switch (cmd_id) {
+        case 0x01:
+            printf("\r\n[USART2-RX] >> 收到 [01]：【走到箱子旁边，抓取】\r\n");
+            if (g_system.sm.current_state == STATE_IDLE) {
+                if (g_system.camera.valid) {
+                    g_system.mission.box.x = g_system.camera.converted.x;
+                    g_system.mission.box.y = g_system.camera.converted.y;
+                    g_system.mission.box.z = g_system.camera.converted.z;
+                    StateMachine_Transition(STATE_MOVE_TO_BOX1);
+                } else {
+                    printf("[USART2-RX] 警告：尚未收到有效视觉坐标，拒绝抓取！\r\n");
+                }
+            } else {
+                printf("[USART2-RX] 警告：机械臂正忙，忽略指令。\r\n");
+            }
+            break;
+        case 0x02:
+            printf("\r\n[USART2-RX] >> 收到 [02]：【走到放置区了，可以放】\r\n");
+            if (g_system.sm.current_state == STATE_MOVE_TO_PLACE) {
+                printf("[USART2-RX] 确认安全，准备开始投放...\r\n");
+                StateMachine_Transition(STATE_RELEASE_ALL);
+            } else {
+                printf("[USART2-RX] 警告：当前不在悬停等待状态，拒绝释放！\r\n");
+            }
+            break;
+        case 0x05:
+            printf("\r\n[USART2-RX] >> 收到 [05]：【调整完毕，再次尝试抓取】\r\n");
+            if (g_system.sm.current_state == STATE_ERROR || g_system.sm.current_state == STATE_IDLE) {
+                StateMachine_Reset(true);
+                printf("[USART2-RX] 状态机已复位，请重新发送坐标和抓取指令。\r\n");
+            } else {
+                printf("[USART2-RX] 警告：当前不在可复位状态。\r\n");
+            }
+            break;
+        default:
+            printf("[USART2-RX] 警告：收到未知二进制指令 [0x%02X]\r\n", cmd_id);
+            break;
+    }
+}
+
+/* Forward declaration for vision frame handling used by USART2 parser */
+void Vision_Callback(uint8_t* buf);
+
+/* 新增：USART2 专属双协议解析器 */
+void USART2_RxParser(uint8_t byte) {
+    static uint8_t rx_buf[25];
+    static uint8_t state = 0;          // 0: 寻找帧头1, 1: 确认帧头2, 2: 接收内容
+    static uint8_t payload_len = 0;    // 动态包长度
+    static uint8_t index = 0;
+    static uint8_t is_coord_frame = 0; // 1 - 坐标包, 0 - 指令包
+
+    if (state == 0) {
+        if (byte == 0xAA) {
+            rx_buf[0] = byte;
+            index = 1;
+            state = 1;
+        }
+    } else if (state == 1) {
+        rx_buf[index++] = byte;
+        if (byte == 0x55) {
+            is_coord_frame = 1;
+            payload_len = 19;
+            state = 2;
+        } else if (byte == 0x99) {
+            is_coord_frame = 0;
+            payload_len = 6;
+            state = 2;
+        } else if (byte == 0xAA) {
+            index = 1;
+            state = 1;
+        } else {
+            state = 0;
+        }
+    } else if (state == 2) {
+        rx_buf[index++] = byte;
+        if (index == payload_len) { // 不同的第二个帧头来设置接受字节长度
+            if (rx_buf[payload_len - 1] == 0x0D) {
+                if (is_coord_frame) {
+                    Vision_Callback(rx_buf); // 坐标包处理
+                } else {
+                    uint8_t checksum = 0;
+                    for (uint8_t i = 0; i < 4; i++) {
+                        checksum += rx_buf[i];
+                    }
+                    if (checksum == rx_buf[4]) {
+                        DogCmd_Callback(rx_buf); // 指令包处理
+                    } else {
+                        printf("[USART2-RX] 警告：校验失败，丢弃数据包！\r\n");
+                    }
+                }
+            } else {
+                printf("[USART2-RX] 警告：帧尾错误，丢弃数据包！\r\n");
+            }
+            state = 0;
+            index = 0;
+            payload_len = 0;
+            is_coord_frame = 0;
+        }
+    }
+}
+
 static void uart_rearm_rx(UART_HandleTypeDef *huart, ProtocolHandler *ph, const char* name) {
     HAL_StatusTypeDef ret;
 
@@ -247,8 +357,12 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *UartHandle) {
         }
     }
     else if (UartHandle->Instance == USART2) {
-        // 视觉 机械臂末端位置通信
-        uart_RX_decode(&huart2, &vision_handler);
+        uint8_t byte = vision_handler.receive_byte;
+
+        USART2_RxParser(byte);
+
+        // 重新使能串口中断接收
+        HAL_UART_Receive_IT(&huart2, &vision_handler.receive_byte, 1);
     }
 }
 
@@ -258,7 +372,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *UartHandle) {
     }
 
     if (UartHandle->Instance == USART1) {
-        printf("[UART1] error=0x%08lX state=%lu\r\n", 
+         printf("[UART1] error=0x%08lX state=%lu\r\n",
                (unsigned long)UartHandle->ErrorCode,
                (unsigned long)UartHandle->RxState);
         
@@ -409,13 +523,12 @@ void Simulate_VisionCoordinates(float cam_x, float cam_y, float cam_z) {
             LOG_D(TAG, "Follow mode: target updated (simulated)");
             
         } else if (g_system.work_mode == WORK_MODE_AUTO) {
-            // 自动模式：保存箱子坐标并触发抓取流程
+            // 自动模式：保存箱子坐标，不自动触发抓取流程
             g_system.mission.box.x = arm_x;
             g_system.mission.box.y = arm_y;
             g_system.mission.box.z = arm_z;
-            
-            LOG_I(TAG, "Auto mode: Box detected (simulated), starting mission");
-            StateMachine_Transition(STATE_MOVE_TO_BOX1);
+            g_system.camera.valid = true;
+            LOG_I(TAG, "Auto mode: Box coordinate cached. Waiting for '$DOG,START_GRAB'...");
         }
     } else {
         LOG_D(TAG, "Simulated vision data received but system busy (state=%s)", 
@@ -478,13 +591,13 @@ void Vision_Callback(uint8_t* buf) {
             LOG_D(TAG, "Follow mode: target updated");
             
         } else if (g_system.work_mode == WORK_MODE_AUTO) {
-            // 自动模式：保存箱子坐标并触发抓取流程
+            // 自动模式：保存箱子坐标，不自动触发抓取流程
             g_system.mission.box.x = arm_x;
             g_system.mission.box.y = arm_y;
             g_system.mission.box.z = arm_z;
             
-            LOG_I(TAG, "Auto mode: Box detected, starting mission");
-            StateMachine_Transition(STATE_MOVE_TO_BOX1);
+            g_system.camera.valid = true;
+            LOG_I(TAG, "Auto mode: Box coordinate cached. Waiting for '$DOG,START_GRAB'...");
         }
     } else {
         LOG_D(TAG, "Vision data received but system busy (state=%s)", 
@@ -523,6 +636,88 @@ void My_UART_Init(void) {
     uart_rearm_rx(&huart2, &vision_handler, "USART2");
     
     LOG_I(TAG, "UART protocols initialized");
+}
+
+/**
+ * @brief 通过 USART2 发送机械臂状态消息
+ * @param[in] status 状态类型
+ * @param[in] detail 额外描述字符串，可以为空
+ */
+static void UART2_Send_Binary_Command(uint8_t cmd_id) {
+    if (uart2_tx_busy || HAL_UART_GetState(&huart2) != HAL_UART_STATE_READY) {
+        LOG_W(TAG, "UART2 TX busy, skip report");
+        return;
+    }
+
+    uart2_tx_buf[0] = 0xAA;
+    uart2_tx_buf[1] = 0x99;
+    uart2_tx_buf[2] = cmd_id;
+    uart2_tx_buf[3] = 0x00;
+
+    uint8_t checksum = 0;
+    for (int i = 0; i < 4; i++) {
+        checksum += uart2_tx_buf[i];
+    }
+    uart2_tx_buf[4] = checksum;
+    uart2_tx_buf[5] = 0x0D;
+
+    switch (cmd_id) {
+        case 0x03:
+            printf("\r\n[USART2-TX] >> 发送 [03]：【已经抓稳，狗可以移动了】\r\n");
+            break;
+        case 0x04:
+            printf("\r\n[USART2-TX] >> 发送 [04]：【已经放下，狗可以移动了】\r\n");
+            break;
+        case 0x06:
+            printf("\r\n[USART2-TX] >> 发送 [06]：【超出限制，无法抓取】\r\n");
+            break;
+        default:
+            printf("\r\n[USART2-TX] >> 发送 [0x%02X]：未知指令\r\n", cmd_id);
+            break;
+    }
+
+    uart2_tx_busy = true;
+    HAL_StatusTypeDef ret = HAL_UART_Transmit_DMA(&huart2, uart2_tx_buf, 6);
+    if (ret != HAL_OK) {
+        uart2_tx_busy = false;
+        LOG_W(TAG, "UART2 DMA send failed ret=%d", (int)ret);
+    }
+}
+
+void UART2_ReportStatus(ArmReportStatus_t status, const char *detail) {
+    (void)detail;
+    switch (status) {
+        case ARM_REPORT_GRASPED:
+            UART2_Send_Binary_Command(0x03);
+            break;
+        case ARM_REPORT_PLACED:
+            UART2_Send_Binary_Command(0x04);
+            break;
+        case ARM_REPORT_OUT_OF_LIMIT:
+            UART2_Send_Binary_Command(0x06);
+            break;
+        default:
+            LOG_W(TAG, "UART2_ReportStatus: unsupported status %02X", (uint8_t)status);
+            break;
+    }
+}
+
+void UART2_Report_OutOfLimit(void) {
+    UART2_Send_Binary_Command(0x06);
+}
+
+void UART2_Report_Grasped(void) {
+    UART2_Send_Binary_Command(0x03);
+}
+
+void UART2_Report_Placed(void) {
+    UART2_Send_Binary_Command(0x04);
+}
+
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
+    if (huart != NULL && huart->Instance == USART2) {
+        uart2_tx_busy = false;
+    }
 }
 
 /* =========================================================

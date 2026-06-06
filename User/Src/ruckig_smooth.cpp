@@ -22,7 +22,7 @@ struct AxisRuckigState {
 std::array<AxisRuckigState, DOFs> g_axes;
 bool g_active = false;
 
-constexpr double V_MAX[DOFs] = {80.0, 80.0, 100.0};      // deg/s (降低速度以便观察)
+constexpr double V_MAX[DOFs] = {100.0, 100.0, 120.0};      // deg/s (降低速度以便观察)
 constexpr double A_MAX[DOFs] = {250.0, 250.0, 200.0};      // deg/s^2 (降低加速度)
 constexpr double J_MAX[DOFs] = {1500.0, 1500.0, 2000.0};   // deg/s^3 (降低加加速度)
 

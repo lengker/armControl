@@ -2,6 +2,8 @@
  ******************************************************************************
  * @file    state_machine.c
  * @brief   自动抓取流程状态机实现 (极致丝滑、零延迟衔接、全注释版本)
+ * 每个状态函数（State_MoveToBox/State_GrabBox）内部用static step拆分多段子动作：下降→开泵→延时等待→抬升
+ *
  * @author  Your Team
  * @date    2026-05-03
  ******************************************************************************
@@ -12,17 +14,13 @@
 #include "config.h"
 #include "motion.h"
 #include "pump.h"
+#include "myuart.h"
 #include "cmsis_os2.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include "DrEmpower_can.h"
 #include "calculate.h"
-
-/* ========== 数学常数 ========== */
-#ifndef M_PI
-#define M_PI 3.14159265358979323846f
-#endif
 
 /* ========== 日志标签 ========== */
 #define TAG "StateMachine"
@@ -34,6 +32,7 @@ extern float current_arm_x, current_arm_y, current_arm_z;
 extern float current_joint_0, current_joint_1, current_joint_2;
 
 /* ========== 状态超时配置表 ========== */
+// 规定了每个阶段得最大用时，防止机械臂卡住不动、电机堵转、掉电、堵在半路
 static const uint32_t state_timeout_table[] = {
     [STATE_IDLE]          = SM_TIMEOUT_IDLE_MS,
     [STATE_MOVE_TO_BOX1]  = SM_TIMEOUT_MOVE_MS,
@@ -57,6 +56,7 @@ static const char* state_name_table[] = {
 
 //-----------------------------------------------------------------------------
 // 辅助函数：非阻塞限制大然 CAN 总线查询频率
+// 每20ms 查询电机：是否到达目标角度。问的频率太快容易使can总线堵塞
 //-----------------------------------------------------------------------------
 static bool Check_Motor_Arrived(uint8_t id, float target_angle, float tolerance) {
     // 调用大然库的获取角度函数
@@ -73,7 +73,7 @@ static bool Check_Motor_Arrived(uint8_t id, float target_angle, float tolerance)
 void StateMachine_Init(void) {
     g_system.sm.current_state = STATE_IDLE;
     g_system.sm.prev_state = STATE_IDLE;
-    g_system.sm.state_enter_time = osKernelGetTickCount();
+    g_system.sm.state_enter_time = osKernelGetTickCount(); // 获取当前时间，记录这个状态何时开始，是否超时，超时进入ERROR
     g_system.sm.state_duration = 0;
     g_system.sm.retry_count = 0;
     g_system.sm.timeout_flag = false;
@@ -85,7 +85,7 @@ void StateMachine_Init(void) {
  * @brief 状态机主循环
  */
 void StateMachine_Run(void) {
-    // 检查工作模式
+    // 检查工作模式，只在自动模式开始抓取状态机
     if (g_system.work_mode != WORK_MODE_AUTO) {
         if (g_system.sm.current_state != STATE_IDLE) {
             LOG_W(TAG, "Not in AUTO mode, resetting to IDLE");
@@ -97,6 +97,7 @@ void StateMachine_Run(void) {
 
     // 检查紧急停止
     if (g_system.status.emergency_stop) {
+        // 按下急停时停止所有动作
         LOG_E(TAG, "Emergency stop activated!");
         StateMachine_Transition(STATE_ERROR);
         return;
@@ -106,16 +107,18 @@ void StateMachine_Run(void) {
     g_system.sm.state_duration = osKernelGetTickCount() - g_system.sm.state_enter_time;
 
     // 检查超时
-    if (StateMachine_CheckTimeout()) {
+    if (StateMachine_CheckTimeout()) { // 如果超时
         LOG_E(TAG, "State timeout! State=%s Duration=%lums",
-              StateMachine_GetStateName(g_system.sm.current_state),
+              StateMachine_GetStateName(g_system.sm.current_state), // 看看哪个状态超时了
               (unsigned long)g_system.sm.state_duration);
-
+        // 重试次数 +1
         if (StateMachine_IncrementRetry() >= SM_MAX_RETRY_COUNT) {
             LOG_E(TAG, "Max retry reached, entering ERROR state");
+            // 重试到上限 → 报错
             StateMachine_Transition(STATE_ERROR);
             return;
         } else {
+            // 还没到上限 → 重试
             LOG_W(TAG, "Retry %d/%d", g_system.sm.retry_count, SM_MAX_RETRY_COUNT);
             StateMachine_Reset(false);
             return;
@@ -190,11 +193,11 @@ void StateMachine_Transition(MissionState_t new_state) {
 
     LOG_STATE(TAG, g_system.sm.current_state, new_state);
 
-    g_system.sm.prev_state = g_system.sm.current_state;
-    g_system.sm.current_state = new_state;
-    g_system.sm.state_enter_time = osKernelGetTickCount();
-    g_system.sm.state_duration = 0;
-    g_system.sm.timeout_flag = false;
+    g_system.sm.prev_state = g_system.sm.current_state; // 记录上一个状态
+    g_system.sm.current_state = new_state; // 切换到新状态
+    g_system.sm.state_enter_time = osKernelGetTickCount(); // 新状态开始计时
+    g_system.sm.state_duration = 0; // 把上一次计时时长清零
+    g_system.sm.timeout_flag = false; // 重置上一次超时标志
 
     // 成功转换到下一状态，清除重试计数
     if (new_state != STATE_ERROR && new_state != STATE_IDLE) {
@@ -278,10 +281,13 @@ void State_Idle(void) {
 /**
  * @brief 移动到箱子上方状态处理
  * @note 从当前位置移动到箱子上方预备点
+ *       我们不再让机械臂在空中的“预备点”刹车停顿。
+ *       本阶段只负责将机械臂从当前位置安全平滑地移动到箱子的“投影预备点”（高空Z），
+ *       到位后，直接以极速切入下压抓取阶段，实现单笔画流畅运转！
  */
 void State_MoveToBox(void) {
     static uint8_t step = 0;
-    int ret;
+    int ret; // Ruckig函数返回值，0代表移动动作执行成功，到位了
 
     // 计算预备点坐标（箱子上方 + 偏移）
     float approach_x = g_system.mission.box.x;
@@ -310,11 +316,13 @@ void State_MoveToBox(void) {
 
             step++;
             run_next = true; // 【瞬间接续】轨迹走完，立马通知引擎执行下一步，不留停顿！
-            g_system.sm.state_enter_time = osKernelGetTickCount(); // 【超时保护】刷新状态机计时，防止步数过多总时间超限
+            // 【超时保护】刷新状态机计时，防止步数过多总时间超限
+            g_system.sm.state_enter_time = osKernelGetTickCount();
             break;
 
         case 1:
             printf("→ 移动到预备点\r\n");
+            // 直接一条直线奔向目标上方的预备点
             ret = Motion_MoveToXYZ_RuckigSmooth(approach_x, approach_y, approach_z, PICK_PITCH_DEG, MOTION_APPROACH_DURATION_S);
             if (ret == 0) {
                 printf("✓ 到达预备点\r\n");
@@ -329,7 +337,7 @@ void State_MoveToBox(void) {
     return;
 
 ERROR_HANDLER:
-    printf("[错误] 移动失败, ret=%d\r\n", ret);
+    printf("[错误] 阶段1失败, ret=%d\r\n", ret);
     step = 0;
     Pump_Off();
     StateMachine_Reset(false);
@@ -412,6 +420,7 @@ void State_GrabBox(void) {
             ret = Motion_MoveToXYZ_RuckigSmooth(grab_x, grab_y + 30.0f, PICK_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, MOTION_LIFT_DURATION_S);
             if (ret == 0) {
                 printf("✓ 箱子已抬升到安全高度\r\n");
+                UART2_Report_Grasped(); // 汇报已经抓到，狗可以走了
                 step = 0;
                 StateMachine_Transition(STATE_LIFT_BOX1);
             } else {
@@ -424,6 +433,7 @@ void State_GrabBox(void) {
 
 ERROR_HANDLER:
     printf("[错误] 阶段2失败\r\n");
+    UART2_Report_OutOfLimit(); // 汇报当前接受到的坐标无法抓取
     step = 0;
     Pump_Off();
     StateMachine_Reset(false);
@@ -485,6 +495,7 @@ void State_LiftBox(void) {
                 StateMachine_Transition(STATE_MOVE_TO_PLACE);
             } else {
                 printf("[错误] 回零失败\r\n");
+                UART2_Report_OutOfLimit();
                 step = 0;
                 StateMachine_Reset(false);
             }
@@ -493,22 +504,22 @@ void State_LiftBox(void) {
     }
 }
 
+
 /**
  * @brief 移动到放置点状态处理
- * @note 防碰撞优化版：先外伸长避开相机 → 再转动底座对齐 → 最后调整大小臂
+ * @note 【极致丝滑优化版】：将原本的“1.直线外伸 -> 2.单转底座 -> 3.大小臂送出”3段分立动作，
+ *       合并为“1.直线外伸 -> 2.复合滑行（底座+大小臂同时联动）” 2段动作。
+ *       彻底干掉了原 case 1 中死等底座到位的物理刹车与 CAN 总线查询死区。
  */
 void State_MoveToPlace(void) {
     static uint8_t step = 0;
-    static float target_base_angle = 0.0f;
-    static uint32_t polling_timer = 0;
     int ret;
 
     // 获取放置点坐标
     float place_x = g_system.mission.place.x;
     float place_y = g_system.mission.place.y;
-    float place_z = g_system.mission.place.z;
 
-    // 【新增】定义避让相机的安全半径 (毫米)
+    // 定义避让相机的安全半径 (毫米)
     const float SAFE_CLEARANCE_RADIUS = 350.0f;
 
     bool run_next = true;
@@ -518,71 +529,70 @@ void State_MoveToPlace(void) {
 
         switch (step) {
         case 0:
-            printf("\r\n--- 阶段4: 前往放置点上方 ---\r\n");
-
+            printf("\r\n--- 阶段4: 安全避障并送出 ---\r\n");
             printf("→ 1. 伸长避障 (X=%.1f)\r\n", SAFE_CLEARANCE_RADIUS);
+
+            // 第一步：直伸出，将旋转半径拉大，避开近端相机
             ret = Motion_MoveToXYZ_RuckigSmooth(SAFE_CLEARANCE_RADIUS, 0.0f, current_arm_z, PICK_PITCH_DEG, 2.0f);
             if (ret != 0) goto ERROR_HANDLER;
 
             step++;
-            run_next = true; // 【瞬间接续】手臂一伸直，底座立刻开始旋转！
+            run_next = true; // 【瞬间接续】伸展到位瞬间，立刻切入下一步
             g_system.sm.state_enter_time = osKernelGetTickCount();
             break;
 
         case 1:
-            // 计算放置点在XY平面的夹角
-            target_base_angle = atan2f(place_y, place_x) * (180.0f / M_PI);
-
-            printf("→ 2. 旋转底座对准 (%.1f°)\r\n", target_base_angle);
-            // 发送梯形轨迹指令单独转底座
-            set_angle(ID_BASE, target_base_angle, 60.0f, 50.0f, 1);
-            polling_timer = osKernelGetTickCount();
-
-            step++;
-            g_system.sm.state_enter_time = osKernelGetTickCount();
-            break; // 交出 CPU 控制权，去轮询转盘是否到位
-
-        case 2:
-            // 等待底座硬件到位 (20ms查询一次)
-            if (osKernelGetTickCount() - polling_timer >= 20) {
-                polling_timer = osKernelGetTickCount();
-
-                if (Check_Motor_Arrived(ID_BASE, target_base_angle, 1.0f)) {
-                    printf("✓ 底座已转动对准方位\r\n");
-
-                    // 更新记忆角度，并正解计算当前 XYZ，作为下一步 Ruckig 的新起点
-                    current_joint_0 = target_base_angle;
-                    forward_kinematics_default(current_joint_0, current_joint_1, current_joint_2, 0,
-                                              &current_arm_x, &current_arm_y, &current_arm_z);
-                    step++;
-                    run_next = true; // 【瞬间接续】方向一对准，大小臂立刻下压！
-                    g_system.sm.state_enter_time = osKernelGetTickCount();
-                }
-            }
-            break;
-
-        case 3:
-            // 底座转完后，调整大小臂，使末端伸出到达放置点正上方
-            printf("→ 3. 伸出大小臂\r\n");
+            printf("→ 2. 复合运动直达放置点上方\r\n");
             ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 0);
+
             if (ret == 0) {
-                printf("✓ 已到达放置点正上方\r\n");
-                step = 0;
-                StateMachine_Transition(STATE_RELEASE_ALL);
+                /* ================== 修改部分开始 ================== */
+                // 打印提示，让我们知道它现在处于“长久抓取”模式
+                static uint32_t last_msg_time = 0;
+                if (osKernelGetTickCount() - last_msg_time > 2000) {
+                    printf("✓ [测试模式] 已到达目标点上方，保持抓取，不释放！\r\n");
+                    last_msg_time = osKernelGetTickCount();
+                }
+
+                // 1. 【注释掉下面这一行】阻止进入释放阶段
+                // StateMachine_Transition(STATE_RELEASE_ALL);
+
+                // 2. 【核心】不断刷新进入时间，防止触发 StateMachine_CheckTimeout()
+                // 如果不刷这个时间，系统过几秒会认为超时，自动跳入 ERROR 状态并关泵。
+                g_system.sm.state_enter_time = osKernelGetTickCount();
+
+                // 3. 保持悬停状态，不立即释放
+                step = 2;
+                run_next = true;
+                /* ================== 修改部分结束 */
             } else {
                 goto ERROR_HANDLER;
             }
+            break;
+
+        case 2:
+            {
+                static uint32_t last_msg_time = 0;
+                if (osKernelGetTickCount() - last_msg_time > 2000) {
+                    printf("✓ [测试模式] 处于悬停点，保持抓取，不释放...\r\n");
+                    last_msg_time = osKernelGetTickCount();
+                }
+            }
+            g_system.sm.state_enter_time = osKernelGetTickCount();
+            osDelay(100);
             break;
         }
     }
     return;
 
-ERROR_HANDLER:
-    printf("[错误] 阶段4失败, ret=%d\r\n", ret);
+    ERROR_HANDLER:
+        printf("[错误] 阶段4失败, ret=%d\r\n", ret);
+        UART2_Report_OutOfLimit();
     step = 0;
     Pump_Off();
     StateMachine_Reset(false);
 }
+
 
 /**
  * @brief 释放箱子状态处理
@@ -628,6 +638,7 @@ void State_ReleaseBox(void) {
         case 2: // 非阻塞等待气压泄放，物体落地
             if (osKernelGetTickCount() - timer >= PUMP_OFF_DELAY_MS) {
                 printf("✓ 物体已释放\r\n");
+                UART2_Report_Placed();
 
                 step++;
                 run_next = true; // 【瞬间接续】物体一落稳，手臂立刻抬起撤退！
@@ -652,6 +663,7 @@ void State_ReleaseBox(void) {
 
 ERROR_HANDLER:
     printf("[错误] 阶段5失败\r\n");
+    UART2_Report_OutOfLimit();
     step = 0;
     Pump_Off();
     StateMachine_Reset(false);

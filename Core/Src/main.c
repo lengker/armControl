@@ -19,6 +19,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "cmsis_os.h"
+#include "dma.h"
 #include "fdcan.h"
 #include "tim.h"
 #include "usart.h"
@@ -99,17 +100,13 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  
-  /* USER CODE BEGIN GPIO_INIT_SAFETY */
-  // 【安全】GPIO初始化后立即执行安全检查
-  Safety_EarlyInit();
-  /* USER CODE END GPIO_INIT_SAFETY */
-  
+  MX_DMA_Init();
   MX_FDCAN1_Init();
   MX_USART1_UART_Init();
   MX_TIM1_Init();
   MX_FDCAN2_Init();
   MX_USART2_UART_Init();
+  MX_UART4_Init();
   /* USER CODE BEGIN 2 */
   My_UART_Init(); // 启动UART中断接收
   // 2. 强制发送“切换为被动模式”指令 (寄存器 0x0B, 数据 0 代表被动/应答)
