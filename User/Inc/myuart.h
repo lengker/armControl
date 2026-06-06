@@ -96,4 +96,10 @@ void UART2_Report_Placed(void);
  */
 void Simulate_VisionCoordinates(float cam_x, float cam_y, float cam_z);
 
+/**
+ * @brief 处理在中断中接收到但需在任务上下文处理的狗命令
+ * @note 由状态机主循环定期调用，在线程上下文执行实际的状态转换
+ */
+void MyUART_HandlePendingDogCmds(void);
+
 #endif // __MYUART_H

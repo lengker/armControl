@@ -85,6 +85,9 @@ void StateMachine_Init(void) {
  * @brief 状态机主循环
  */
 void StateMachine_Run(void) {
+    // 处理来自串口中断的待处理狗指令（在任务上下文执行实际状态转换）
+    MyUART_HandlePendingDogCmds();
+
     // 检查工作模式，只在自动模式开始抓取状态机
     if (g_system.work_mode != WORK_MODE_AUTO) {
         if (g_system.sm.current_state != STATE_IDLE) {

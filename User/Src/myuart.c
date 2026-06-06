@@ -15,6 +15,7 @@
 // 引用外部串口句柄
 extern UART_HandleTypeDef huart1;
 extern UART_HandleTypeDef huart2;
+extern UART_HandleTypeDef huart4;
 
 /* ========== 全局系统上下文 ========== */
 SystemContext_t g_system = {
@@ -52,12 +53,61 @@ SystemContext_t g_system = {
 /* ========== 缓冲区定义 ========== */
 uint8_t vofa_buf[10];
 uint8_t vision_buf[25];
+uint8_t dog_buf[8];
 uint8_t text_cmd_buf[64];  // 文本命令缓冲区
 uint8_t text_cmd_index = 0;
 
 /* ========== 协议处理器实例 ========== */
 ProtocolHandler vofa_handler;
 ProtocolHandler vision_handler;
+ProtocolHandler dog_handler;
+
+/* Pending command set by ISR, processed later in task context */
+volatile uint8_t g_pending_dog_cmd_id = 0;
+
+void MyUART_HandlePendingDogCmds(void) {
+    uint8_t cmd = g_pending_dog_cmd_id;
+    if (cmd == 0) return;
+    g_pending_dog_cmd_id = 0; // clear immediately
+
+    switch (cmd) {
+        case 0x01:
+            printf("\r\n[USART-RX] Process pending [01] -> MOVE_TO_BOX\r\n");
+            if (g_system.sm.current_state == STATE_IDLE) {
+                if (g_system.camera.valid) {
+                    g_system.mission.box.x = g_system.camera.converted.x;
+                    g_system.mission.box.y = g_system.camera.converted.y;
+                    g_system.mission.box.z = g_system.camera.converted.z;
+                    StateMachine_Transition(STATE_MOVE_TO_BOX1);
+                } else {
+                    printf("[USART-RX] 警告：尚未收到有效视觉坐标，拒绝抓取！\r\n");
+                }
+            } else {
+                printf("[USART-RX] 警告：机械臂正忙，忽略指令。\r\n");
+            }
+            break;
+        case 0x02:
+            printf("\r\n[USART-RX] Process pending [02] -> RELEASE_ALL\r\n");
+            if (g_system.sm.current_state == STATE_MOVE_TO_PLACE) {
+                StateMachine_Transition(STATE_RELEASE_ALL);
+            } else {
+                printf("[USART-RX] 警告：当前不在悬停等待状态，拒绝释放！\r\n");
+            }
+            break;
+        case 0x05:
+            printf("\r\n[USART-RX] Process pending [05] -> RESET\r\n");
+            if (g_system.sm.current_state == STATE_ERROR || g_system.sm.current_state == STATE_IDLE) {
+                StateMachine_Reset(true);
+                printf("[USART-RX] 状态机已复位，请重新发送坐标和抓取指令。\r\n");
+            } else {
+                printf("[USART-RX] 警告：当前不在可复位状态。\r\n");
+            }
+            break;
+        default:
+            printf("[USART-RX] 警告：收到未知待处理指令 [0x%02X]\r\n", cmd);
+            break;
+    }
+}
 
 /* ========== UART2 发送缓冲区与状态 ========== */
 static uint8_t uart2_tx_buf[128];
@@ -204,45 +254,8 @@ static void parse_text_command(char* cmd) {
 /* 新增：二进制指令回调函数 */
 void DogCmd_Callback(uint8_t* buf) {
     uint8_t cmd_id = buf[2];
-
-    switch (cmd_id) {
-        case 0x01:
-            printf("\r\n[USART2-RX] >> 收到 [01]：【走到箱子旁边，抓取】\r\n");
-            if (g_system.sm.current_state == STATE_IDLE) {
-                if (g_system.camera.valid) {
-                    g_system.mission.box.x = g_system.camera.converted.x;
-                    g_system.mission.box.y = g_system.camera.converted.y;
-                    g_system.mission.box.z = g_system.camera.converted.z;
-                    StateMachine_Transition(STATE_MOVE_TO_BOX1);
-                } else {
-                    printf("[USART2-RX] 警告：尚未收到有效视觉坐标，拒绝抓取！\r\n");
-                }
-            } else {
-                printf("[USART2-RX] 警告：机械臂正忙，忽略指令。\r\n");
-            }
-            break;
-        case 0x02:
-            printf("\r\n[USART2-RX] >> 收到 [02]：【走到放置区了，可以放】\r\n");
-            if (g_system.sm.current_state == STATE_MOVE_TO_PLACE) {
-                printf("[USART2-RX] 确认安全，准备开始投放...\r\n");
-                StateMachine_Transition(STATE_RELEASE_ALL);
-            } else {
-                printf("[USART2-RX] 警告：当前不在悬停等待状态，拒绝释放！\r\n");
-            }
-            break;
-        case 0x05:
-            printf("\r\n[USART2-RX] >> 收到 [05]：【调整完毕，再次尝试抓取】\r\n");
-            if (g_system.sm.current_state == STATE_ERROR || g_system.sm.current_state == STATE_IDLE) {
-                StateMachine_Reset(true);
-                printf("[USART2-RX] 状态机已复位，请重新发送坐标和抓取指令。\r\n");
-            } else {
-                printf("[USART2-RX] 警告：当前不在可复位状态。\r\n");
-            }
-            break;
-        default:
-            printf("[USART2-RX] 警告：收到未知二进制指令 [0x%02X]\r\n", cmd_id);
-            break;
-    }
+    // 在中断上下文仅设置待处理命令，由任务上下文处理
+    g_pending_dog_cmd_id = cmd_id ? cmd_id : 0xFF;
 }
 
 /* Forward declaration for vision frame handling used by USART2 parser */
@@ -306,6 +319,50 @@ void USART2_RxParser(uint8_t byte) {
     }
 }
 
+/* 新增：USART4 仅处理 6 字节二进制指令 (AA 99 .. 0D) */
+void USART4_RxParser(uint8_t byte) {
+    static uint8_t rx[6];
+    static uint8_t st = 0; // 0: wait 0xAA, 1: wait 0x99, 2: collect payload
+    static uint8_t idx = 0;
+
+    if (st == 0) {
+        if (byte == 0xAA) {
+            rx[0] = byte;
+            idx = 1;
+            st = 1;
+        }
+    } else if (st == 1) {
+        rx[idx++] = byte; // expected 0x99
+        if (byte == 0x99) {
+            st = 2;
+        } else if (byte == 0xAA) {
+            // possible repeated 0xAA
+            idx = 1;
+            st = 1;
+        } else {
+            st = 0; idx = 0;
+        }
+    } else if (st == 2) {
+        rx[idx++] = byte;
+        if (idx == 6) {
+            // verify tail
+            if (rx[5] == 0x0D) {
+                uint8_t cs = 0;
+                for (int i = 0; i < 4; ++i) cs += rx[i];
+                if (cs == rx[4]) {
+                    // valid command
+                    DogCmd_Callback(rx);
+                } else {
+                    printf("[USART4-RX] 校验失败，丢弃数据包\r\n");          
+                }
+            } else {
+                printf("[USART4-RX] 帧尾错误，丢弃数据包\r\n");
+            }
+            st = 0; idx = 0;
+        }
+    }
+}
+
 static void uart_rearm_rx(UART_HandleTypeDef *huart, ProtocolHandler *ph, const char* name) {
     HAL_StatusTypeDef ret;
 
@@ -363,6 +420,11 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *UartHandle) {
 
         // 重新使能串口中断接收
         HAL_UART_Receive_IT(&huart2, &vision_handler.receive_byte, 1);
+    }
+    else if (UartHandle->Instance == UART4) {
+        uint8_t byte = dog_handler.receive_byte;
+        USART4_RxParser(byte);
+        HAL_UART_Receive_IT(&huart4, &dog_handler.receive_byte, 1);
     }
 }
 
@@ -634,6 +696,18 @@ void My_UART_Init(void) {
     vision_handler.buffer_index = 0;
     vision_handler.header_found = false;
     uart_rearm_rx(&huart2, &vision_handler, "USART2");
+
+    // USART4: Dog commands (6字节二进制, AA 99 .. 0D)
+    dog_handler.buffer = dog_buf;
+    dog_handler.package_length = 6;
+    dog_handler.header = 0x99; // not used by parser but set for completeness
+    dog_handler.header_length = 2;
+    dog_handler.tail_flag = true;
+    dog_handler.tail = 0x0D;
+    dog_handler.callback = NULL;
+    dog_handler.buffer_index = 0;
+    dog_handler.header_found = false;
+    uart_rearm_rx(&huart4, &dog_handler, "USART4");
     
     LOG_I(TAG, "UART protocols initialized");
 }
