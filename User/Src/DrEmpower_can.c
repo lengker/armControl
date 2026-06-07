@@ -37,7 +37,18 @@ int8_t enable_replay_state = 1;  //如需要打开运动控制指令实时状态
 // CAN发送函数
 void send_command(uint8_t id_num, char cmd, unsigned char *data,uint8_t rt )
 {
-    short id_list = (id_num << 5) + cmd;
+    uint32_t id_list = (((uint32_t)id_num) << 5) | (uint32_t)(uint8_t)cmd;
+    printf("[CAN] send_command id_num=%u cmd=0x%02X id_list=0x%03X len=8 data=%p rt=%u\r\n",
+           id_num, (uint8_t)cmd, id_list, (void*)data, rt);
+    if (id_list >= 0x800U) {
+        printf("[CAN][ERROR] invalid standard ID 0x%03X, abort send\r\n", id_list);
+        return;
+    }
+    if (!data) {
+        printf("[CAN][ERROR] NULL data pointer\r\n");
+        return;
+    }
+
     CAN_Send_Msg(id_list, 8, data);
 
     set_angles_mode_1_flag = 0;
@@ -470,6 +481,8 @@ void preset_torque(uint8_t id_num, float torque, float param, int mode)
  */
 void set_angle(uint8_t id_num, float angle, float speed, float param, int mode)
 {
+    printf("[CAN] set_angle id=%u angle=%.2f speed=%.2f param=%.2f mode=%d\r\n",
+           id_num, angle, speed, param, mode);
     float factor = 0.01;
     if (mode == 0)
     {
@@ -484,6 +497,9 @@ void set_angle(uint8_t id_num, float angle, float speed, float param, int mode)
 
         format_data(value_data,type_data,3,"encode");
 
+        printf("[CAN] set_angle mode0 -> cmd=0x19 data=[%02X %02X %02X %02X %02X %02X %02X %02X]\r\n",
+               data_list.byte_data[0], data_list.byte_data[1], data_list.byte_data[2], data_list.byte_data[3],
+               data_list.byte_data[4], data_list.byte_data[5], data_list.byte_data[6], data_list.byte_data[7]);
         send_command(id_num,0x19,data_list.byte_data,0);
     }
     else if (mode == 1)

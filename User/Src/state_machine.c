@@ -298,6 +298,12 @@ void State_MoveToBox(void) {
     float approach_z = g_system.mission.box.z + PICK_APPROACH_OFFSET_Z_MM;
     float safe_z = 100.0f;  // 安全高度，比如Z=100mm
 
+    printf("[State_MoveToBox] enter step=%u current_arm=(%.1f, %.1f, %.1f) target=(%.1f, %.1f, %.1f) safe_z=%.1f approach_z=%.1f\r\n",
+           step,
+           current_arm_x, current_arm_y, current_arm_z,
+           approach_x, approach_y, approach_z,
+           safe_z, approach_z);
+
     // 【零延迟引擎核心 2：步骤间的无缝衔接】
     // run_next 为 true 时，当前 while 循环不退出，立刻运行 switch 的下一个 case。
     bool run_next = true;
@@ -308,13 +314,19 @@ void State_MoveToBox(void) {
         switch (step) {
         case 0:
             printf("\r\n--- 阶段1: 前往箱子 (%.1f, %.1f) ---\r\n", approach_x, approach_y);
+            printf("[State_MoveToBox] step0 safe check current_z=%.1f safe_z=%.1f approach_z=%.1f\r\n",
+                   current_arm_z, safe_z, approach_z);
 
             // 先抬高到安全高度（避免碰撞）
             if (current_arm_z < safe_z && approach_z < safe_z) {
                 printf("\n→ 先移动到安全高度 Z=%.1f\r\n", safe_z);
                 // Ruckig自带阻塞，返回0即代表物理到达，无需osDelay
                 ret = Motion_MoveToXYZ_RuckigSmooth(g_system.mission.box.x, g_system.mission.box.y, safe_z, PICK_PITCH_DEG, 5.0f);
+                printf("[State_MoveToBox] step0 safe height ret=%d\r\n", ret);
                 if (ret != 0) goto ERROR_HANDLER;
+            } else {
+                printf("[State_MoveToBox] skip safe height move (current_z=%.1f, approach_z=%.1f)\r\n",
+                       current_arm_z, approach_z);
             }
 
             step++;
@@ -324,9 +336,12 @@ void State_MoveToBox(void) {
             break;
 
         case 1:
+            printf("[State_MoveToBox] step1 moving to prepoint target=(%.1f, %.1f, %.1f) duration=%.1f\r\n",
+                   approach_x, approach_y, approach_z, MOTION_APPROACH_DURATION_S);
             printf("→ 移动到预备点\r\n");
             // 直接一条直线奔向目标上方的预备点
             ret = Motion_MoveToXYZ_RuckigSmooth(approach_x, approach_y, approach_z, PICK_PITCH_DEG, MOTION_APPROACH_DURATION_S);
+            printf("[State_MoveToBox] step1 ret=%d\r\n", ret);
             if (ret == 0) {
                 printf("✓ 到达预备点\r\n");
                 step = 0;

@@ -108,7 +108,8 @@ int main(void)
   MX_USART2_UART_Init();
   MX_UART4_Init();
   /* USER CODE BEGIN 2 */
-  My_UART_Init(); // 启动UART中断接收
+  // UART RX interrupt will be armed later in the RTOS task StartPickAndPlace.
+  // My_UART_Init(); // 已在 Core/Src/app_freertos.c 中初始化，避免重复调用
   // 2. 强制发送“切换为被动模式”指令 (寄存器 0x0B, 数据 0 代表被动/应答)
   imu_write_reg(0x0B, 0);
   HAL_Delay(100);

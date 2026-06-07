@@ -41,21 +41,21 @@ void Motion_StabilityInit(void)
 {
     roll_pid.integral_error = 0; // 清空历史积分，防止启动时猛一甩
     roll_pid.prev_error = 0; // 清空上次误差
-    
+
     pitch_pid.integral_error = 0;
     pitch_pid.prev_error = 0;
-    
+
 }
 
 
 /**
  * @brief 计算姿态稳定补偿（核心稳定算法）
  * @return 补偿结构体，包含所有轴的补偿值
- * 
+ *
  * 稳定原理（陀螺仪在三臂上）：
  * - Pitch：直接稳定三臂的俯仰角，应用到关节3（小臂 theta2）
  * - Roll：稳定底座，补偿机械狗的水平倾斜
- * 
+ *
  * 这种方法比传统的通过底座+大臂间接补偿更加直观和有效。
  */
 StabilityCompensation_t Motion_CalcStabilityCompensation(void)
@@ -68,38 +68,38 @@ StabilityCompensation_t Motion_CalcStabilityCompensation(void)
 
 #if (IMU_MOUNT_POSITION == IMU_ON_WRIST)
     // ========== 陀螺仪在三臂上（手腕）- 推荐方案 ==========
-    
+
     /* --- Pitch补偿：直接稳定三臂俯仰 --- */
     // 三臂俯仰角直接测量，应用补偿到theta2
     float pitch_error = -imu.pitch;  // 负号表示反向补偿
-    
+
     if (fabsf(pitch_error) < COMP_DEADZONE) {
         pitch_error = 0;
     }
-    
+
     // 使用pitch_pid计算PID输出
     pitch_pid.integral_error += pitch_error;
-    float pitch_comp = pitch_pid.kp * pitch_error + 
-                       pitch_pid.ki * pitch_pid.integral_error + 
+    float pitch_comp = pitch_pid.kp * pitch_error +
+                       pitch_pid.ki * pitch_pid.integral_error +
                        pitch_pid.kd * (pitch_error - pitch_pid.prev_error);
     pitch_pid.prev_error = pitch_error;
-    
+
     // 限制幅度（三臂补偿范围较小，±3度比较合理）
     result.wrist_pitch_comp = (pitch_comp > 3.0f) ? 3.0f : (pitch_comp < -3.0f) ? -3.0f : pitch_comp;
 
     /* --- Roll补偿：稳定底座 --- */
     float roll_error = -imu.roll;
-    
+
     if (fabsf(roll_error) < COMP_DEADZONE) {
         roll_error = 0;
     }
-    
+
     roll_pid.integral_error += roll_error;
-    float roll_comp = roll_pid.kp * roll_error + 
-                      roll_pid.ki * roll_pid.integral_error + 
+    float roll_comp = roll_pid.kp * roll_error +
+                      roll_pid.ki * roll_pid.integral_error +
                       roll_pid.kd * (roll_error - roll_pid.prev_error);
     roll_pid.prev_error = roll_error;
-    
+
     result.roll_comp = (roll_comp > 5.0f) ? 5.0f : (roll_comp < -5.0f) ? -5.0f : roll_comp;
 
     // 调试输出
@@ -114,15 +114,15 @@ StabilityCompensation_t Motion_CalcStabilityCompensation(void)
 #else
     // ========== 其他位置（保留，暂不使用） ==========
     // 这里保留了原来的底座+大臂补偿逻辑，以备后用
-    
+
     float roll_error = -imu.roll;
     if (fabsf(roll_error) < COMP_DEADZONE) {
         roll_error = 0;
     }
-    
+
     roll_pid.integral_error += roll_error;
-    float roll_comp = roll_pid.kp * roll_error + 
-                      roll_pid.ki * roll_pid.integral_error + 
+    float roll_comp = roll_pid.kp * roll_error +
+                      roll_pid.ki * roll_pid.integral_error +
                       roll_pid.kd * (roll_error - roll_pid.prev_error);
     roll_pid.prev_error = roll_error;
     result.roll_comp = (roll_comp > 5.0f) ? 5.0f : (roll_comp < -5.0f) ? -5.0f : roll_comp;
@@ -131,10 +131,10 @@ StabilityCompensation_t Motion_CalcStabilityCompensation(void)
     if (fabsf(pitch_error) < COMP_DEADZONE) {
         pitch_error = 0;
     }
-    
+
     pitch_pid.integral_error += pitch_error;
-    float pitch_comp = pitch_pid.kp * pitch_error + 
-                       pitch_pid.ki * pitch_pid.integral_error + 
+    float pitch_comp = pitch_pid.kp * pitch_error +
+                       pitch_pid.ki * pitch_pid.integral_error +
                        pitch_pid.kd * (pitch_error - pitch_pid.prev_error);
     pitch_pid.prev_error = pitch_error;
     result.pitch_comp = (pitch_comp > 5.0f) ? 5.0f : (pitch_comp < -5.0f) ? -5.0f : pitch_comp;
@@ -168,22 +168,22 @@ int Motion_MoveToXYZ(float x, float y, float z, float pitch) {
     // 末端通过机械连杆保持垂直向下，pitch 通常固定为 -90.0f。
     // 这一步仍然使用逆运动学计算完整关节角度。
     if (inverse_kinematics(x, y, z, pitch, &ik_result) == 0) {
-        
+
         // 应用关节角度限位保护（防止机械臂过度伸展或负角度）
         ik_result = optimize_and_limit_angles(ik_result, 0.0f);  // current_theta0暂时传0
-        
+
 #if STABILITY_ENABLED
         // ========== 启用稳定补偿 ==========
         StabilityCompensation_t stability = Motion_CalcStabilityCompensation();
-        
+
 #if (IMU_MOUNT_POSITION == IMU_ON_WRIST)
         // ===== 陀螺仪在三臂（手腕）上 =====
         // 直接应用Pitch补偿到theta2（三臂/小臂角度）
         float theta2_comp = ik_result.theta2 + stability.wrist_pitch_comp;
-        
+
         // 底座补偿
         float theta0_comp = ik_result.theta0 + stability.roll_comp * 0.8f;
-        
+
         // 控制大然电机（带补偿）
         set_angle(ID_BASE,  theta0_comp, 30.0f, 20.0f, 1);
         set_angle(ID_BIG,   ik_result.theta1, 30.0f, 20.0f, 1);  // 大臂不补偿（陀螺仪不测量）
@@ -194,7 +194,7 @@ int Motion_MoveToXYZ(float x, float y, float z, float pitch) {
         // ===== 其他陀螺仪位置（保留） =====
         float theta0_comp = ik_result.theta0 + stability.roll_comp * 0.8f;
         float theta1_comp = ik_result.theta1 + stability.pitch_comp * 0.6f;
-        
+
         set_angle(ID_BASE,  theta0_comp, 50.0f, 40.0f, 1);
         set_angle(ID_BIG,   theta1_comp, 50.0f, 40.0f, 1);
         set_angle(ID_SMALL, -ik_result.theta2, 50.0f, 40.0f, 1);  // 注意：电机3角度取反
@@ -378,36 +378,39 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
     const float tracking_bandwidth = 25.0f;
     uint32_t loop_count = 0;
     const uint32_t max_loop_count = 1000; // 1000 * 20ms = 20s timeout（增加以适应慢速运动）
-    
+
     // 【调试模式】实时打印运动过程
     uint32_t last_print_time = osKernelGetTickCount();
     const uint32_t print_interval_ms = 1000;  // 每1秒打印一次
+
+    // printf("\r\n========== 开始运动 ==========\r\n");
+    // printf("起始角度: Th0=%.1f°, Th1=%.1f°, Th2=%.1f°\r\n", q0[0], q0[1], q0[2]);
+    // printf("=============================\r\n");
 
     motion_stream_active = 1;
     while (1) {
         const int st = RuckigSmooth_Step(q_cmd);
 
-        // 三轴指令以微秒级间隔同步发出，不能有物理相位差？
         set_angle(ID_BASE, q_cmd[0], 0.0f, tracking_bandwidth, 0);
-        //osDelay(1);
+        osDelay(1);
         set_angle(ID_BIG, q_cmd[1], 0.0f, tracking_bandwidth, 0);
-        //osDelay(1);
+        osDelay(1);
         set_angle(ID_SMALL, -q_cmd[2], 0.0f, tracking_bandwidth, 0);  // 注意：电机3角度取反
-        
+
         // 【调试模式】每1秒打印当前状态
         uint32_t current_time = osKernelGetTickCount();
         if (current_time - last_print_time >= print_interval_ms) {
             last_print_time = current_time;
-            
+
             // 计算当前末端位置（FK正解）
             float current_x, current_y, current_z;
-            forward_kinematics_default(q_cmd[0], q_cmd[1], q_cmd[2], 0, 
+            forward_kinematics_default(q_cmd[0], q_cmd[1], q_cmd[2], 0,
                                       &current_x, &current_y, &current_z);
-            
+
             // 计算大小臂夹角
             float angle_diff = fabsf(q_cmd[2] - q_cmd[1]);
             float arm_angle_inner = 180.0f - angle_diff;
-            
+
             printf("[%.1fs] 电机角: Th0=%.1f° Th1=%.1f° Th2=%.1f° | 大臂角=%.1f° 小臂角=%.1f° 夹角=%.1f° | 末端: X=%.1f Y=%.1f Z=%.1f\r\n",
                    (float)loop_count * dt_s,
                    q_cmd[0], q_cmd[1], q_cmd[2],
@@ -418,11 +421,16 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
         if (st == 1) {
             // 计算最终末端位置
             float final_x, final_y, final_z;
-            forward_kinematics_default(q_cmd[0], q_cmd[1], q_cmd[2], 0, 
+            forward_kinematics_default(q_cmd[0], q_cmd[1], q_cmd[2], 0,
                                       &final_x, &final_y, &final_z);
             float final_angle_diff = fabsf(q_cmd[2] - q_cmd[1]);
             float final_arm_angle = 180.0f - final_angle_diff;
-            
+
+            // printf("\r\n========== 运动完成 ==========\r\n");
+            // printf("最终角度: Th0=%.1f°, Th1=%.1f°, Th2=%.1f°\r\n", q_cmd[0], q_cmd[1], q_cmd[2]);
+            // printf("大小臂夹角: %.1f°\r\n", final_arm_angle);
+            // printf("末端位置: X=%.1f, Y=%.1f, Z=%.1f\r\n", final_x, final_y, final_z);
+            // printf("=============================\r\n");
             break;
         }
         if (st < 0) {
@@ -497,7 +505,7 @@ void Calculate_CameraToArm(float cam_x, float cam_y, float cam_z,
 void Motion_TestSingleMotor(uint8_t motor_id, float angle) {
     printf("\r\n========== 测试模式：单电机控制 ==========\r\n");
     printf("电机ID: %d, 目标角度: %.1f°\r\n", motor_id, angle);
-    
+
     // 发送角度到指定电机
     switch(motor_id) {
         case ID_BASE:
@@ -505,38 +513,38 @@ void Motion_TestSingleMotor(uint8_t motor_id, float angle) {
             current_joint_0 = angle;
             printf("底座电机(ID=%d) -> %.1f°\r\n", ID_BASE, angle);
             break;
-            
+
         case ID_BIG:
             set_angle(ID_BIG, angle, 20, 20, 1);
             current_joint_1 = angle;
             printf("大臂电机(ID=%d) -> %.1f°\r\n", ID_BIG, angle);
             break;
-            
+
         case ID_SMALL:
             set_angle(ID_SMALL, -angle, 20, 20, 1);  // 注意：电机3角度取反
             current_joint_2 = angle;  // 保存的是数学角度（未取反）
-            printf("小臂电机(ID=%d) -> 数学角度%.1f°, 电机角度%.1f°\r\n", 
+            printf("小臂电机(ID=%d) -> 数学角度%.1f°, 电机角度%.1f°\r\n",
                    ID_SMALL, angle, -angle);
             break;
-            
+
         default:
             printf("[错误] 无效的电机ID: %d\r\n", motor_id);
             return;
     }
-    
+
     // 等待电机到位
     osDelay(1000);
-    
+
     // 使用FK正解计算当前末端位置
     float x, y, z;
-    forward_kinematics_default(current_joint_0, current_joint_1, current_joint_2, 0, 
+    forward_kinematics_default(current_joint_0, current_joint_1, current_joint_2, 0,
                               &x, &y, &z);
-    
+
     printf("\r\n[FK正解验证]\r\n");
-    printf("当前关节角度: Th0=%.1f°, Th1=%.1f°, Th2=%.1f°\r\n", 
+    printf("当前关节角度: Th0=%.1f°, Th1=%.1f°, Th2=%.1f°\r\n",
            current_joint_0, current_joint_1, current_joint_2);
     printf("计算末端位置: X=%.1fmm, Y=%.1fmm, Z=%.1fmm\r\n", x, y, z);
-    
+
     float angle_diff = fabsf(current_joint_2 - current_joint_1);
     float arm_angle_inner = 180.0f - angle_diff;
     printf("角度差: %.1f°, 大小臂内角: %.1f°\r\n", angle_diff, arm_angle_inner);
@@ -555,84 +563,84 @@ void Motion_TestSingleMotor(uint8_t motor_id, float angle) {
 int Motion_MoveArcToXYZ(float end_x, float end_y, float end_z, float arc_height)
 {
     printf("\r\n========== 圆弧运动（连续轨迹） ==========\r\n");
-    
+
     // 获取当前位置
     float start_x = current_arm_x;
     float start_y = current_arm_y;
     float start_z = current_arm_z;
-    
+
     printf("起点: X=%.1f, Y=%.1f, Z=%.1f\r\n", start_x, start_y, start_z);
     printf("终点: X=%.1f, Y=%.1f, Z=%.1f\r\n", end_x, end_y, end_z);
     printf("圆弧凸起: %.1fmm\r\n", arc_height);
-    
+
     // 计算中点
     float mid_x = (start_x + end_x) / 2.0f;
     float mid_y = (start_y + end_y) / 2.0f;
     float mid_z = (start_z + end_z) / 2.0f;
-    
+
     // 计算垂直于起点-终点连线的方向向量
     float dx = end_x - start_x;
     float dy = end_y - start_y;
     float dz = end_z - start_z;
     float distance = sqrtf(dx*dx + dy*dy);
-    
+
     if (distance < 1.0f) {
         printf("[提示] 起点和终点距离太近，使用直线运动\r\n");
         return Motion_MoveToXYZ_RuckigSmooth(end_x, end_y, end_z, PICK_PITCH_DEG, 0.0f);
     }
-    
+
     // 垂直方向（顺时针90度旋转，向外凸）
     float perp_x = dy / distance;
     float perp_y = -dx / distance;
-    
+
     // 圆弧控制点（用于二次贝塞尔曲线）
     float control_x = mid_x + perp_x * arc_height;
     float control_y = mid_y + perp_y * arc_height;
     float control_z = mid_z;
-    
+
     printf("控制点: X=%.1f, Y=%.1f, Z=%.1f\r\n", control_x, control_y, control_z);
-    
+
     // 估算总运动时间（基于距离，使用更快的速度）
     float total_distance = distance * 1.2f;  // 圆弧比直线长约20%
     float duration_s = total_distance / 400.0f;  // 平均速度400mm/s（加快一倍）
     if (duration_s < 0.5f) duration_s = 0.5f;
     if (duration_s > 3.0f) duration_s = 3.0f;
-    
+
     printf("预估运动时间: %.1f秒\r\n", duration_s);
     printf("============================\r\n");
-    
+
     // 设定控制周期 (50ms，减少打印和计算频率)
     const uint32_t step_ms = 10;
     int total_steps = (int)(duration_s * 1000.0f / step_ms);
     if(total_steps < 1) total_steps = 1;
-    
+
     printf("\n→ 开始圆弧运动（%d步，%.1f秒）\r\n", total_steps, duration_s);
-    
+
     // 开始插补循环
     for(int i = 1; i <= total_steps; i++) {
         float tau = (float)i / (float)total_steps;
-        
+
         // 二次贝塞尔曲线公式：
         // B(t) = (1-t)²*P0 + 2*(1-t)*t*P1 + t²*P2
         float t2 = tau * tau;
         float mt = 1.0f - tau;
         float mt2 = mt * mt;
-        
+
         float cur_x = mt2 * start_x + 2.0f * mt * tau * control_x + t2 * end_x;
         float cur_y = mt2 * start_y + 2.0f * mt * tau * control_y + t2 * end_y;
         float cur_z = mt2 * start_z + 2.0f * mt * tau * control_z + t2 * end_z;
-        
+
         // 逆运动学解算
         JointAngles_t ik_result;
         if (inverse_kinematics(cur_x, cur_y, cur_z, PICK_PITCH_DEG, &ik_result) == 0) {
             // 应用关节角度限位保护（不打印）
             ik_result = optimize_and_limit_angles(ik_result, current_joint_0);
-            
+
             // 连续下发控制指令（使用高速度让电机跟随轨迹）
             set_angle(ID_BASE, ik_result.theta0, 50.0f, 30.0f, 1);
             set_angle(ID_BIG, ik_result.theta1, 50.0f, 30.0f, 1);
             set_angle(ID_SMALL, -ik_result.theta2, 50.0f, 30.0f, 1);  // 注意：电机3角度取反
-            
+
             // 更新记忆坐标
             current_arm_x = cur_x;
             current_arm_y = cur_y;
@@ -640,9 +648,9 @@ int Motion_MoveArcToXYZ(float end_x, float end_y, float end_z, float arc_height)
             current_joint_0 = ik_result.theta0;
             current_joint_1 = ik_result.theta1;
             current_joint_2 = ik_result.theta2;
-            
+
             // 只在关键点打印进度（减少打印频率）
-            if (i == 1 || i == total_steps/4 || i == total_steps/2 || 
+            if (i == 1 || i == total_steps/4 || i == total_steps/2 ||
                 i == total_steps*3/4 || i == total_steps) {
                 float progress = tau * 100.0f;
                 printf("  [%.0f%%] X=%.1f Y=%.1f Z=%.1f\r\n",
@@ -652,11 +660,11 @@ int Motion_MoveArcToXYZ(float end_x, float end_y, float end_z, float arc_height)
             printf("[错误] 圆弧运动IK无解: X=%.1f, Y=%.1f, Z=%.1f\r\n", cur_x, cur_y, cur_z);
             return -1; // 运动学无解，立刻中断
         }
-        
+
         // 延时等待电机转到位
         osDelay(step_ms);
     }
-    
+
     printf("\r\n✓ 圆弧运动完成\r\n");
     return 0;
 }

@@ -54,8 +54,6 @@ SystemContext_t g_system = {
 uint8_t vofa_buf[10];
 uint8_t vision_buf[25];
 uint8_t dog_buf[8];
-uint8_t text_cmd_buf[64];  // 文本命令缓冲区
-uint8_t text_cmd_index = 0;
 
 /* ========== 协议处理器实例 ========== */
 ProtocolHandler vofa_handler;
@@ -70,6 +68,14 @@ void MyUART_HandlePendingDogCmds(void) {
     if (cmd == 0) return;
     g_pending_dog_cmd_id = 0; // clear immediately
 
+    printf("\r\n[USART-RX] HandlePendingDogCmds() cmd=0x%02X current_state=%s camera_valid=%d raw=(%.1f,%.1f,%.1f) converted=(%.1f,%.1f,%.1f) mission_box=(%.1f,%.1f,%.1f)\r\n",
+           cmd,
+           StateMachine_GetStateName(g_system.sm.current_state),
+           g_system.camera.valid,
+           g_system.camera.raw.x, g_system.camera.raw.y, g_system.camera.raw.z,
+           g_system.camera.converted.x, g_system.camera.converted.y, g_system.camera.converted.z,
+           g_system.mission.box.x, g_system.mission.box.y, g_system.mission.box.z);
+
     switch (cmd) {
         case 0x01:
             printf("\r\n[USART-RX] Process pending [01] -> MOVE_TO_BOX\r\n");
@@ -78,12 +84,17 @@ void MyUART_HandlePendingDogCmds(void) {
                     g_system.mission.box.x = g_system.camera.converted.x;
                     g_system.mission.box.y = g_system.camera.converted.y;
                     g_system.mission.box.z = g_system.camera.converted.z;
+                    printf("[USART-RX] Box coordinate accepted: (%.1f, %.1f, %.1f)\r\n",
+                           g_system.mission.box.x,
+                           g_system.mission.box.y,
+                           g_system.mission.box.z);
                     StateMachine_Transition(STATE_MOVE_TO_BOX1);
                 } else {
                     printf("[USART-RX] 警告：尚未收到有效视觉坐标，拒绝抓取！\r\n");
                 }
             } else {
-                printf("[USART-RX] 警告：机械臂正忙，忽略指令。\r\n");
+                printf("[USART-RX] 警告：机械臂正忙，忽略指令。当前状态=%s\r\n",
+                       StateMachine_GetStateName(g_system.sm.current_state));
             }
             break;
         case 0x02:
@@ -319,8 +330,7 @@ void USART2_RxParser(uint8_t byte) {
     }
 }
 
-/* 新增：USART4 仅处理 6 字节二进制指令 (AA 99 .. 0D) */
-void USART4_RxParser(uint8_t byte) {
+static void parse_binary_dog_frame(uint8_t byte, const char* tag) {
     static uint8_t rx[6];
     static uint8_t st = 0; // 0: wait 0xAA, 1: wait 0x99, 2: collect payload
     static uint8_t idx = 0;
@@ -351,16 +361,27 @@ void USART4_RxParser(uint8_t byte) {
                 for (int i = 0; i < 4; ++i) cs += rx[i];
                 if (cs == rx[4]) {
                     // valid command
+                    printf("[%s] DOG binary command accepted: id=0x%02X\r\n", tag, rx[2]);
                     DogCmd_Callback(rx);
                 } else {
-                    printf("[USART4-RX] 校验失败，丢弃数据包\r\n");          
+                    printf("[%s] 警告：校验失败，丢弃数据包！\r\n", tag);
                 }
             } else {
-                printf("[USART4-RX] 帧尾错误，丢弃数据包\r\n");
+                printf("[%s] 警告：帧尾错误，丢弃数据包！\r\n", tag);
             }
             st = 0; idx = 0;
         }
     }
+}
+
+/* 新增：USART4 仅处理 6 字节二进制指令 (AA 99 .. 0D) */
+void USART4_RxParser(uint8_t byte) {
+    parse_binary_dog_frame(byte, "USART4-RX");
+}
+
+/* 新增：USART1 也能处理 DOG 二进制指令，用于在 VOFA 端口上自发自收测试 */
+void USART1_DogParser(uint8_t byte) {
+    parse_binary_dog_frame(byte, "USART1-RX");
 }
 
 static void uart_rearm_rx(UART_HandleTypeDef *huart, ProtocolHandler *ph, const char* name) {
@@ -387,29 +408,16 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *UartHandle) {
     if (UartHandle->Instance == USART1) {
         uint8_t byte = vofa_handler.receive_byte;
         
-        // 判断是文本命令还是二进制协议
         if (byte == 0xFF) {
-            // 二进制VOFA协议（以0xFF开头）
+            // VOFA 二进制协议（以 0xFF 开头）
             uart_RX_decode(&huart1, &vofa_handler);
+        } else if (byte == 0xAA) {
+            // DOG 二进制指令包解析
+            USART1_DogParser(byte);
+            HAL_UART_Receive_IT(&huart1, &vofa_handler.receive_byte, 1);
         } else {
-            // 文本命令（以ASCII字符开头）
-            if (byte == '\n' || byte == '\r') {
-                // 命令结束，执行解析
-                if (text_cmd_index > 0) {
-                    text_cmd_buf[text_cmd_index] = '\0';
-                    parse_text_command((char*)text_cmd_buf);
-                    text_cmd_index = 0;
-                }
-            } else if (text_cmd_index < sizeof(text_cmd_buf) - 1) {
-                // 累积字符
-                text_cmd_buf[text_cmd_index++] = byte;
-            } else {
-                // 缓冲区满，重置
-                text_cmd_index = 0;
-                printf("[CMD] Error: Command too long\r\n");
-            }
-            
-            // 重新启动接收
+            // 非协议起始字节，忽略并继续接收
+            printf("[USART1] Ignored byte 0x%02X (not VOFA/DOG start)\r\n", byte);
             HAL_UART_Receive_IT(&huart1, &vofa_handler.receive_byte, 1);
         }
     }

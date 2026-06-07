@@ -31,6 +31,7 @@ constexpr double J_MAX[DOFs] = {1500.0, 1500.0, 2000.0};   // deg/s^3 (降低加
 extern "C" {
 
 void RuckigSmooth_Init(float dt_s) {
+    printf("[RuckigCore] Init dt=%.3f\r\n", dt_s);
     (void)dt_s;
 
     for (size_t i = 0; i < DOFs; ++i) {
@@ -44,6 +45,9 @@ void RuckigSmooth_Init(float dt_s) {
 }
 
 int RuckigSmooth_Start(const float q_current_deg[3], const float q_target_deg[3]) {
+    printf("[RuckigCore] Start q0=(%.2f, %.2f, %.2f) qT=(%.2f, %.2f, %.2f)\r\n",
+           q_current_deg[0], q_current_deg[1], q_current_deg[2],
+           q_target_deg[0], q_target_deg[1], q_target_deg[2]);
     size_t i;
 
     if (!q_current_deg || !q_target_deg) {
@@ -79,6 +83,7 @@ int RuckigSmooth_Start(const float q_current_deg[3], const float q_target_deg[3]
 }
 
 int RuckigSmooth_Step(float q_out_deg[3]) {
+    printf("[RuckigCore] Step g_active=%d\r\n", g_active ? 1 : 0);
     size_t i;
     bool all_finished = true;
 
@@ -96,8 +101,20 @@ int RuckigSmooth_Step(float q_out_deg[3]) {
         }
 
         if (g_axes[i].active) {
+            printf("[RuckigCore] axis=%u update in.pos=%.2f in.vel=%.2f in.acc=%.2f target=%.2f\r\n",
+                   (unsigned int)i,
+                   g_axes[i].in.current_position[0],
+                   g_axes[i].in.current_velocity[0],
+                   g_axes[i].in.current_acceleration[0],
+                   g_axes[i].in.target_position[0]);
             const auto res = g_axes[i].otg.update(g_axes[i].in, g_axes[i].out);
             q_out_deg[i] = (float)g_axes[i].out.new_position[0];
+            printf("[RuckigCore] axis=%u result=%d new_pos=%.2f new_vel=%.2f new_acc=%.2f\r\n",
+                   (unsigned int)i,
+                   (int)res,
+                   g_axes[i].out.new_position[0],
+                   g_axes[i].out.new_velocity[0],
+                   g_axes[i].out.new_acceleration[0]);
 
             if (res == ruckig::Result::Working) {
                 g_axes[i].out.pass_to_input(g_axes[i].in);
