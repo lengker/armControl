@@ -169,6 +169,7 @@ void StateMachine_Run(void) {
     } while (g_system.sm.current_state != previous_state);
 }
 
+
 /**
  * @brief 重置状态机到待机状态
  */
