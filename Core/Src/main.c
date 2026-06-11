@@ -19,7 +19,6 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "cmsis_os.h"
-#include "dma.h"
 #include "fdcan.h"
 #include "tim.h"
 #include "usart.h"
@@ -100,7 +99,6 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_DMA_Init();
   MX_FDCAN1_Init();
   MX_USART1_UART_Init();
   MX_TIM1_Init();
@@ -108,7 +106,7 @@ int main(void)
   MX_USART2_UART_Init();
   MX_UART4_Init();
   /* USER CODE BEGIN 2 */
-  My_UART_Init(); // 启动UART中断接收
+  // UART RX is armed after FreeRTOS starts, in StartPickAndPlace().
   // 2. 强制发送“切换为被动模式”指令 (寄存器 0x0B, 数据 0 代表被动/应答)
   imu_write_reg(0x0B, 0);
   HAL_Delay(100);

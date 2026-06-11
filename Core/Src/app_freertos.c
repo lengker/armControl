@@ -60,21 +60,21 @@ osThreadId_t CalculationTaskHandle;
 const osThreadAttr_t CalculationTask_attributes = {
   .name = "CalculationTask",
   .priority = (osPriority_t) osPriorityNormal,
-  .stack_size = 512 * 4
+  .stack_size = 1024 * 4
 };
 /* Definitions for PickAndPlace */
 osThreadId_t PickAndPlaceHandle;
 const osThreadAttr_t PickAndPlace_attributes = {
   .name = "PickAndPlace",
   .priority = (osPriority_t) osPriorityLow,
-  .stack_size = 128 * 4
+  .stack_size = 2048 * 4
 };
 /* Definitions for ImuTask */
 osThreadId_t ImuTaskHandle;
 const osThreadAttr_t ImuTask_attributes = {
   .name = "ImuTask",
   .priority = (osPriority_t) osPriorityLow,
-  .stack_size = 128 * 4
+  .stack_size = 1024 * 4
 };
 /* Definitions for AngleQueue */
 osMessageQueueId_t AngleQueueHandle;

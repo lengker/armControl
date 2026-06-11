@@ -50,4 +50,16 @@
 #define DEBUG_PRINT_POSITION        1       // 打印位置信息
 #define DEBUG_PRINT_STATE           1       // 打印状态转换
 
+/* ========== UART1 self-loopback test parameters ========== */
+#define SELF_LOOPBACK_MODE_DEFAULT  0
+#define SELF_TEST_BOX_X_MM          31.7f
+#define SELF_TEST_BOX_Y_MM          -446.4f
+#define SELF_TEST_BOX_Z_MM          -214.1f
+#define SELF_TEST_RETRY_BOX_X_MM    32.0f
+#define SELF_TEST_RETRY_BOX_Y_MM    -447.1f
+#define SELF_TEST_RETRY_BOX_Z_MM    -214.2f
+#define SELF_TEST_PLACE_X_MM        PLACE_POINT_X_MM
+#define SELF_TEST_PLACE_Y_MM        PLACE_POINT_Y_MM
+#define SELF_TEST_PLACE_Z_MM        PLACE_POINT_Z_MM
+
 #endif // CONFIG_H

@@ -287,6 +287,10 @@ void HAL_FDCAN_MspDeInit(FDCAN_HandleTypeDef* fdcanHandle)
 /* USER CODE BEGIN 1 */
 
 // 发送函数
+volatile uint32_t g_can1_tx_fail_count = 0;
+volatile uint32_t g_can1_tx_full_count = 0;
+volatile uint32_t g_can1_rx_count = 0;
+
 uint8_t CAN_Send_Msg(uint32_t id, uint32_t len, uint8_t* msg) // 改为支持动态ID
 {
   //都使用的是全局的 fdcan1_TxHeader
@@ -302,8 +306,15 @@ uint8_t CAN_Send_Msg(uint32_t id, uint32_t len, uint8_t* msg) // 改为支持动
   fdcan1_TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
   fdcan1_TxHeader.MessageMarker = 0;
 
-  if(HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &fdcan1_TxHeader, msg) != HAL_OK)
+  if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0) {
+    g_can1_tx_full_count++;
     return 1;
+  }
+
+  if(HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &fdcan1_TxHeader, msg) != HAL_OK) {
+    g_can1_tx_fail_count++;
+    return 1;
+  }
   return 0;
 }
 //can口接收数据查询

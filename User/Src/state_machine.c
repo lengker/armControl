@@ -85,6 +85,8 @@ void StateMachine_Init(void) {
  * @brief 状态机主循环
  */
 void StateMachine_Run(void) {
+    MyUART_HandlePendingVisionFrame();
+
     // 处理来自串口中断的待处理狗指令（在任务上下文执行实际状态转换）
     MyUART_HandlePendingDogCmds();
 

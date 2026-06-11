@@ -9,6 +9,7 @@
 // --- 正确：只定义我们需要的新变量 ---
 uint8_t f4_rx_buf[8] = {0};
 uint8_t f4_new_msg_flag = 0;
+extern volatile uint32_t g_can1_rx_count;
 
 
 // CAN接收回调函数（中断中调用）
@@ -35,6 +36,7 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 
 
     if (hfdcan == &hfdcan1){
+        g_can1_rx_count++;
         FDCAN_RxHeaderTypeDef RxHeader1;
         uint8_t local_rx_buf[8];
         HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &RxHeader1, local_rx_buf);

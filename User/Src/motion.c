@@ -6,6 +6,8 @@
 #include <math.h>
 #include <stdio.h>
 #include "cmsis_os2.h" // 包含系统延时
+#include "FreeRTOS.h"
+#include "task.h"
 #include "config.h"
 #include "logger.h"
 
@@ -24,6 +26,9 @@ PID_Controller_t pitch_pid = {1.5f, 0.05f, 0.3f, 0, 0};   // Pitch稳定增益
 #define MOTION_IMU_ENABLE 0
 
 extern float target_x, target_y, target_z;
+extern volatile uint32_t g_can1_tx_fail_count;
+extern volatile uint32_t g_can1_tx_full_count;
+extern volatile uint32_t g_can1_rx_count;
 volatile uint8_t motion_stream_active = 0;
 
 // 坐标记忆
@@ -331,6 +336,9 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
     (void)duration_hint_s; // 目前不强制 duration（Ruckig 会给时间最优 jerk-limited 轨迹）
     const float z_cmd = z + MOTION_Z_CALIB_BIAS_MM;
 
+    printf("[Ruckig] enter target=(%.1f, %.1f, %.1f) pitch=%.1f z_cmd=%.1f\r\n",
+           x, y, z, pitch, z_cmd);
+
     JointAngles_t ik_result;
     if (inverse_kinematics(x, y, z_cmd, pitch, &ik_result) != 0) {
         printf("[Ruckig] IK failed\r\n");
@@ -372,6 +380,9 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
         return (-200 + start_ret); // -21x / -22x 保留底层错误码
     }
 
+    printf("[Ruckig] start ok q0=(%.2f, %.2f, %.2f) qT=(%.2f, %.2f, %.2f)\r\n",
+           q0[0], q0[1], q0[2], qT[0], qT[1], qT[2]);
+
     float q_cmd[3] = {q0[0], q0[1], q0[2]};
 
     // mode=0：轨迹跟踪模式。param=滤波带宽（建议=指令频率一半），50Hz -> 25
@@ -386,6 +397,10 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
     motion_stream_active = 1;
     while (1) {
         const int st = RuckigSmooth_Step(q_cmd);
+        if (loop_count == 0) {
+            printf("[Ruckig] first step st=%d q=(%.2f, %.2f, %.2f)\r\n",
+                   st, q_cmd[0], q_cmd[1], q_cmd[2]);
+        }
 
         // 三轴指令以微秒级间隔同步发出，不能有物理相位差？
         set_angle(ID_BASE, q_cmd[0], 0.0f, tracking_bandwidth, 0);
@@ -393,6 +408,9 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
         set_angle(ID_BIG, q_cmd[1], 0.0f, tracking_bandwidth, 0);
         //osDelay(1);
         set_angle(ID_SMALL, -q_cmd[2], 0.0f, tracking_bandwidth, 0);  // 注意：电机3角度取反
+        if (loop_count == 0) {
+            printf("[Ruckig] first CAN batch sent\r\n");
+        }
         
         // 【调试模式】每1秒打印当前状态
         uint32_t current_time = osKernelGetTickCount();
@@ -436,7 +454,25 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
             return -401; // 超时保护，避免卡死
         }
 
+        if (loop_count == 1) {
+            printf("[Ruckig] before osDelay tick=%lu stack=%lu can_tx_full=%lu can_tx_fail=%lu can_rx=%lu\r\n",
+                   (unsigned long)osKernelGetTickCount(),
+                   (unsigned long)uxTaskGetStackHighWaterMark(NULL),
+                   (unsigned long)g_can1_tx_full_count,
+                   (unsigned long)g_can1_tx_fail_count,
+                   (unsigned long)g_can1_rx_count);
+        }
+
         osDelay(step_ms);
+
+        if (loop_count == 1) {
+            printf("[Ruckig] after osDelay tick=%lu stack=%lu can_tx_full=%lu can_tx_fail=%lu can_rx=%lu\r\n",
+                   (unsigned long)osKernelGetTickCount(),
+                   (unsigned long)uxTaskGetStackHighWaterMark(NULL),
+                   (unsigned long)g_can1_tx_full_count,
+                   (unsigned long)g_can1_tx_fail_count,
+                   (unsigned long)g_can1_rx_count);
+        }
     }
 
     // 更新记忆坐标（到达目标后更新）
