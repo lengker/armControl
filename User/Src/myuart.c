@@ -75,6 +75,23 @@ static volatile uint8_t g_pending_vision_frame_ready = 0;
  */
 volatile uint8_t g_self_loopback_enabled = SELF_LOOPBACK_MODE_DEFAULT;
 
+/* 自发自收模式使用的“当前箱子坐标”。
+ *
+ * 初始值来自 config.h 里的 SELF_TEST_BOX_*，方便完全不接相机时也能自测。
+ * 后续只要收到新的相机坐标并完成 Camera->Arm 转换，就会刷新这三个值。
+ * 因此 VOFA 里再发送 grab/retry 时，会使用“刚刚收到的最新相机目标”，
+ * 而不是一直使用固定写死的测试坐标。
+ */
+static float g_self_loopback_box_x = SELF_TEST_BOX_X_MM;
+static float g_self_loopback_box_y = SELF_TEST_BOX_Y_MM;
+static float g_self_loopback_box_z = SELF_TEST_BOX_Z_MM;
+
+static void SelfLoopback_UpdateLatestBoxCoordinate(float x, float y, float z) {
+    g_self_loopback_box_x = x;
+    g_self_loopback_box_y = y;
+    g_self_loopback_box_z = z;
+}
+
 /* 自发自收：写入一组“假想相机已经识别到的箱子坐标”。
  * 后续 grab/retry 会再置 g_pending_dog_cmd_id=0x01，
  * 让原有 MyUART_HandlePendingDogCmds() 按真实 START_GRAB 流程继续执行。
@@ -250,10 +267,15 @@ static void parse_text_command(char* cmd) {
      *
      * 使用方法：
      *   1) 先发送：self 1   -> 开启自发自收测试模式
-     *   2) 再发送：grab     -> 写入预设箱子坐标，并模拟 START_GRAB
+     *   2) 再发送：grab     -> 写入“最新相机箱子坐标”，并模拟 START_GRAB
      *   3) 再发送：put      -> 写入预设放置坐标，并模拟 RELEASE
-     *   4) 如需重抓：retry  -> 写入另一组预设箱子坐标，并模拟 START_GRAB
+     *   4) 如需重抓：retry  -> 复用“最新相机箱子坐标”，并模拟 START_GRAB
      *   5) 发送：self 0     -> 关闭该测试模式
+     *
+     * 坐标来源：
+     *   - 上电后默认为 config.h 中 SELF_TEST_BOX_* 配置的初始测试坐标；
+     *   - 后续只要 UART2 收到真实相机坐标，或者 UART1 手动发送 vision x y z，
+     *     这里的自测箱子坐标就会自动跟随为刚刚转换出的机械臂坐标。
      *
      * 注意：
      *   grab/put/retry 不直接调用运动函数，而是复用 g_pending_dog_cmd_id。
@@ -266,6 +288,10 @@ static void parse_text_command(char* cmd) {
             if (strcmp(state_str, "1") == 0 || strcmp(state_str, "on") == 0) {
                 g_self_loopback_enabled = 1;
                 printf("[CMD] Self-loopback mode ON\r\n");
+                printf("[CMD] Self-loopback current box=(%.1f, %.1f, %.1f)\r\n",
+                       g_self_loopback_box_x,
+                       g_self_loopback_box_y,
+                       g_self_loopback_box_z);
             } else if (strcmp(state_str, "0") == 0 || strcmp(state_str, "off") == 0) {
                 g_self_loopback_enabled = 0;
                 printf("[CMD] Self-loopback mode OFF\r\n");
@@ -282,9 +308,9 @@ static void parse_text_command(char* cmd) {
             return;
         }
 
-        SelfLoopback_LoadBoxCoordinate(SELF_TEST_BOX_X_MM,
-                                       SELF_TEST_BOX_Y_MM,
-                                       SELF_TEST_BOX_Z_MM);
+        SelfLoopback_LoadBoxCoordinate(g_self_loopback_box_x,
+                                       g_self_loopback_box_y,
+                                       g_self_loopback_box_z);
         g_pending_dog_cmd_id = 0x01;
         printf("[CMD] Self grab: box=(%.1f, %.1f, %.1f), pending START_GRAB\r\n",
                g_system.mission.box.x,
@@ -297,9 +323,9 @@ static void parse_text_command(char* cmd) {
             return;
         }
 
-        SelfLoopback_LoadBoxCoordinate(SELF_TEST_RETRY_BOX_X_MM,
-                                       SELF_TEST_RETRY_BOX_Y_MM,
-                                       SELF_TEST_RETRY_BOX_Z_MM);
+        SelfLoopback_LoadBoxCoordinate(g_self_loopback_box_x,
+                                       g_self_loopback_box_y,
+                                       g_self_loopback_box_z);
         g_pending_dog_cmd_id = 0x01;
         printf("[CMD] Self retry: box=(%.1f, %.1f, %.1f), pending START_GRAB\r\n",
                g_system.mission.box.x,
@@ -334,9 +360,9 @@ static void parse_text_command(char* cmd) {
         printf("mode <auto|test|follow> - Switch work mode\r\n");
         printf("pump <on|off>           - Control pump\r\n");
         printf("self <1|0>              - Enable/disable UART1 self-loopback test mode\r\n");
-        printf("grab                    - Self mode: use preset box coordinate and start grab\r\n");
+        printf("grab                    - Self mode: use latest camera box coordinate and start grab\r\n");
         printf("put                     - Self mode: use preset place coordinate and release\r\n");
-        printf("retry                   - Self mode: use retry box coordinate and start grab\r\n");
+        printf("retry                   - Self mode: reuse latest camera box coordinate and start grab\r\n");
         printf("reset                   - Software reset\r\n");
         printf("vision <x> <y> <z>      - Simulate vision coordinates (cm)\r\n");
         printf("                         Example: vision 0.1 2.9 22.0\r\n");
@@ -709,11 +735,21 @@ void Simulate_VisionCoordinates(float cam_x, float cam_y, float cam_z) {
     g_system.camera.converted.y = arm_y;
     g_system.camera.converted.z = arm_z;
 
+    /* 自发自收模式的箱子坐标也跟随这次模拟相机结果。
+     * 调试时可以先在 VOFA 发送 vision x y z 更新目标，再发送 grab/retry 触发抓取流程。
+     * 如果从未收到过模拟或真实相机坐标，则仍使用 config.h 里的 SELF_TEST_BOX_* 初始值。
+     */
+    SelfLoopback_UpdateLatestBoxCoordinate(arm_x, arm_y, arm_z);
+
     // 打印模拟数据
     printf("\r\n[Vision-SIM] 模拟视觉数据: Cam(%.1f, %.1f, %.1f)cm\r\n", 
            cam_x, cam_y, cam_z);
     printf("[Vision-SIM] 转换后目标: Arm(%.1f, %.1f, %.1f)mm\r\n", 
            arm_x, arm_y, arm_z);
+    printf("[SelfLoopback] 自测箱子坐标已跟随模拟相机: (%.1f, %.1f, %.1f)mm\r\n",
+           g_self_loopback_box_x,
+           g_self_loopback_box_y,
+           g_self_loopback_box_z);
 
     // 逻辑处理（与真实视觉数据相同）
     if (g_system.sm.current_state == STATE_IDLE) {
@@ -777,11 +813,21 @@ void Vision_Callback(uint8_t* buf) {
     g_system.camera.converted.y = arm_y;
     g_system.camera.converted.z = arm_z;
 
+    /* 自发自收模式的箱子坐标跟随真实相机结果。
+     * grab/retry 只是模拟“狗端允许抓取”的动作指令，目标点应当取最近一次相机解析出的箱子位置。
+     * 如果真实相机还没有发过数据，则缓存保持为 config.h 中 SELF_TEST_BOX_* 的初始值。
+     */
+    SelfLoopback_UpdateLatestBoxCoordinate(arm_x, arm_y, arm_z);
+
     // 打印接收到的原始数据
     printf("\r\n[Vision] 收到原始数据: Cam(%.1f, %.1f, %.1f)cm\r\n", 
            cam_x, cam_y, cam_z);
     printf("[Vision] 转换后目标: Arm(%.1f, %.1f, %.1f)mm\r\n", 
            arm_x, arm_y, arm_z);
+    printf("[SelfLoopback] 自测箱子坐标已跟随真实相机: (%.1f, %.1f, %.1f)mm\r\n",
+           g_self_loopback_box_x,
+           g_self_loopback_box_y,
+           g_self_loopback_box_z);
 
     // 3. 逻辑处理
     if (g_system.sm.current_state == STATE_IDLE) {
