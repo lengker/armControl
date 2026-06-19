@@ -56,6 +56,15 @@
 /* 兼容旧代码：没有明确指定层数时，默认按第一层放置。 */
 #define PLACE_POINT_Z_MM            PLACE_LAYER1_Z_MM
 
+/* 二层放置专用参数。
+ * 二层箱子已经叠在第一层上方，横向扫过去时更容易碰到第一层。
+ * 因此二层路径会先保持当前 Z 和伸出半径，只单独旋转底盘到放置方向，
+ * 等底盘转完后再移动到放置点上方，最后收到 put 2 后向下放置。
+ */
+#define PLACE_LAYER2_BASE_ROTATE_SPEED_DEG_S   60.0f
+#define PLACE_LAYER2_BASE_ROTATE_ACCEL_DEG_S2  50.0f
+#define PLACE_LAYER2_BASE_ROTATE_SETTLE_MS     1500
+
 /* ========== 运动控制参数 ========== */
 #define FOLLOW_MODE_UPDATE_MS       200     // 跟随模式更新周期
 #define FOLLOW_MODE_DURATION_S      0.8f    // 跟随模式运动时长

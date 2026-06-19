@@ -48,7 +48,8 @@ SystemContext_t g_system = {
          * 如果小电脑没有给放置点 X/Y，就使用 config.h 里的 PLACE_POINT_X/Y_MM。
          * Z 默认按第一层高度 PLACE_POINT_Z_MM，也就是 PLACE_LAYER1_Z_MM。
          */
-        .place = {PLACE_POINT_X_MM, PLACE_POINT_Y_MM, PLACE_POINT_Z_MM}
+        .place = {PLACE_POINT_X_MM, PLACE_POINT_Y_MM, PLACE_POINT_Z_MM},
+        .place_layer = 1
     },
     .status = {
         .pump_on = false,
@@ -120,10 +121,11 @@ static void SelfLoopback_LoadBoxCoordinate(float x, float y, float z) {
  * 后续 put 会置 g_pending_dog_cmd_id=0x02，
  * 让原有状态机按真实 RELEASE 指令继续执行。
  */
-static void SelfLoopback_LoadPlaceCoordinate(float x, float y, float z) {
+static void SelfLoopback_LoadPlaceCoordinate(float x, float y, float z, uint8_t layer) {
     g_system.mission.place.x = x;
     g_system.mission.place.y = y;
     g_system.mission.place.z = z;
+    g_system.mission.place_layer = layer;
 }
 
 void MyUART_HandlePendingDogCmds(void) {
@@ -374,7 +376,8 @@ static void parse_text_command(char* cmd) {
 
         SelfLoopback_LoadPlaceCoordinate(SELF_TEST_PLACE_X_MM,
                                          SELF_TEST_PLACE_Y_MM,
-                                         place_z);
+                                         place_z,
+                                         place_layer);
         g_pending_dog_cmd_id = 0x02;
         printf("[CMD] Self put layer %u: place=(%.1f, %.1f, %.1f), pending RELEASE\r\n",
                place_layer,
