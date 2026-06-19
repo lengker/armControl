@@ -37,10 +37,33 @@
 /* ========== 调试打印参数 ========== */
 #define DEBUG_MOTION_PRINT_INTERVAL_MS  500  // 运动过程中打印间隔（毫秒）
 
-/* ========== 放置点坐标 ========== */
+/* ========== 放置点坐标 ==========
+ * 实际比赛时：
+ *   - 放置点 X/Y 优先由小电脑发送；
+ *   - 如果小电脑暂时没有发送 X/Y，就使用下面这组默认 X/Y。
+ *
+ * 放置高度 Z 分两层：
+ *   - PLACE_LAYER1_Z_MM：放第一层时的 Z；
+ *   - PLACE_LAYER2_Z_MM：放第二层时的 Z。
+ *
+ * 这几个值都是机械臂坐标系下的 mm，现场调试时直接改这里即可。
+ */
 #define PLACE_POINT_X_MM            0.0f
 #define PLACE_POINT_Y_MM            -400.0f
-#define PLACE_POINT_Z_MM            -100.0f
+#define PLACE_LAYER1_Z_MM           -100.0f
+#define PLACE_LAYER2_Z_MM           140.0f
+
+/* 兼容旧代码：没有明确指定层数时，默认按第一层放置。 */
+#define PLACE_POINT_Z_MM            PLACE_LAYER1_Z_MM
+
+/* 二层放置专用参数。
+ * 二层箱子已经叠在第一层上方，横向扫过去时更容易碰到第一层。
+ * 因此二层路径会先保持当前 Z 和伸出半径，只单独旋转底盘到放置方向，
+ * 等底盘转完后再移动到放置点上方，最后收到 put 2 后向下放置。
+ */
+#define PLACE_LAYER2_BASE_ROTATE_SPEED_DEG_S   60.0f
+#define PLACE_LAYER2_BASE_ROTATE_ACCEL_DEG_S2  50.0f
+#define PLACE_LAYER2_BASE_ROTATE_SETTLE_MS     1500
 
 /* ========== 运动控制参数 ========== */
 #define FOLLOW_MODE_UPDATE_MS       200     // 跟随模式更新周期
@@ -49,5 +72,18 @@
 /* ========== 调试开关 ========== */
 #define DEBUG_PRINT_POSITION        1       // 打印位置信息
 #define DEBUG_PRINT_STATE           1       // 打印状态转换
+
+/* ========== UART1 self-loopback test parameters ========== */
+#define SELF_LOOPBACK_MODE_DEFAULT  0
+#define SELF_TEST_BOX_X_MM          31.7f
+#define SELF_TEST_BOX_Y_MM          -446.4f
+#define SELF_TEST_BOX_Z_MM          -214.1f
+#define SELF_TEST_RETRY_BOX_X_MM    32.0f
+#define SELF_TEST_RETRY_BOX_Y_MM    -447.1f
+#define SELF_TEST_RETRY_BOX_Z_MM    -214.2f
+#define SELF_TEST_PLACE_X_MM        PLACE_POINT_X_MM
+#define SELF_TEST_PLACE_Y_MM        PLACE_POINT_Y_MM
+#define SELF_TEST_PLACE_LAYER1_Z_MM PLACE_LAYER1_Z_MM
+#define SELF_TEST_PLACE_LAYER2_Z_MM PLACE_LAYER2_Z_MM
 
 #endif // CONFIG_H

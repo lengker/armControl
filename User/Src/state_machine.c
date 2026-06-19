@@ -31,6 +31,15 @@ extern SystemContext_t g_system;
 extern float current_arm_x, current_arm_y, current_arm_z;
 extern float current_joint_0, current_joint_1, current_joint_2;
 
+/* 这两个标志用于重置带 static step 的子流程。
+ * 原因：State_MoveToPlace() / State_ReleaseBox() 内部用 static step 记录执行到第几小步。
+ * 如果一轮任务结束后不清零，下一轮任务可能从上次的悬停/释放步骤继续跑。
+ * 所以每次状态机“重新进入”对应状态时，在 StateMachine_Transition() 中置位，
+ * 对应状态函数第一次执行时再把自己的 step 清零。
+ */
+static bool g_reset_move_to_place_steps = true;
+static bool g_reset_release_steps = true;
+
 /* ========== 状态超时配置表 ========== */
 // 规定了每个阶段得最大用时，防止机械臂卡住不动、电机堵转、掉电、堵在半路
 static const uint32_t state_timeout_table[] = {
@@ -67,6 +76,17 @@ static bool Check_Motor_Arrived(uint8_t id, float target_angle, float tolerance)
     return false;
 }
 
+static float ClampFloatLocal(float value, float min_value, float max_value) {
+    if (value < min_value) return min_value;
+    if (value > max_value) return max_value;
+    return value;
+}
+
+static float CalculatePlaceBaseAngleDeg(float x, float y) {
+    const float rad_to_deg = 57.2957795f;
+    return ClampFloatLocal(atan2f(y, x) * rad_to_deg, J0_MIN, J0_MAX);
+}
+
 /**
  * @brief 初始化状态机
  */
@@ -85,6 +105,8 @@ void StateMachine_Init(void) {
  * @brief 状态机主循环
  */
 void StateMachine_Run(void) {
+    MyUART_HandlePendingVisionFrame();
+
     // 处理来自串口中断的待处理狗指令（在任务上下文执行实际状态转换）
     MyUART_HandlePendingDogCmds();
 
@@ -167,6 +189,7 @@ void StateMachine_Run(void) {
     } while (g_system.sm.current_state != previous_state);
 }
 
+
 /**
  * @brief 重置状态机到待机状态
  */
@@ -201,6 +224,12 @@ void StateMachine_Transition(MissionState_t new_state) {
     g_system.sm.state_enter_time = osKernelGetTickCount(); // 新状态开始计时
     g_system.sm.state_duration = 0; // 把上一次计时时长清零
     g_system.sm.timeout_flag = false; // 重置上一次超时标志
+
+    if (new_state == STATE_MOVE_TO_PLACE) {
+        g_reset_move_to_place_steps = true;
+    } else if (new_state == STATE_RELEASE_ALL) {
+        g_reset_release_steps = true;
+    }
 
     // 成功转换到下一状态，清除重试计数
     if (new_state != STATE_ERROR && new_state != STATE_IDLE) {
@@ -531,11 +560,19 @@ void State_LiftBox(void) {
  */
 void State_MoveToPlace(void) {
     static uint8_t step = 0;
+    static uint32_t base_rotate_start_time = 0;
     int ret;
+
+    if (g_reset_move_to_place_steps) {
+        step = 0;
+        base_rotate_start_time = 0;
+        g_reset_move_to_place_steps = false;
+    }
 
     // 获取放置点坐标
     float place_x = g_system.mission.place.x;
     float place_y = g_system.mission.place.y;
+    uint8_t place_layer = g_system.mission.place_layer;
 
     // 定义避让相机的安全半径 (毫米)
     const float SAFE_CLEARANCE_RADIUS = 350.0f;
@@ -560,7 +597,42 @@ void State_MoveToPlace(void) {
             break;
 
         case 1:
-            printf("→ 2. 复合运动直达放置点上方\r\n");
+            if (place_layer == 2) {
+                float target_base_angle = CalculatePlaceBaseAngleDeg(place_x, place_y);
+
+                printf("→ 2. 二层专用：保持Z不变，只旋转底盘到 %.1f°\r\n", target_base_angle);
+
+                /* 二层放置时，箱子底部离第一层很近。
+                 * 这里故意不让大小臂同时联动，只让底盘转到放置方向：
+                 *   - 大臂、小臂保持当前角度，所以末端 Z 和伸出半径基本不变；
+                 *   - 等底盘方向对准后，再进入下一步移动到放置点上方；
+                 *   - 这样可以减少箱子横向扫过第一层时发生碰撞的概率。
+                 *
+                 * 注意：这里使用 set_angle() 下发底盘目标角，不调用 get_angle() 等待回读。
+                 * 等待时间由 PLACE_LAYER2_BASE_ROTATE_SETTLE_MS 给定，现场可按底盘速度调大/调小。
+                 */
+                set_angle(ID_BASE,
+                          target_base_angle,
+                          PLACE_LAYER2_BASE_ROTATE_SPEED_DEG_S,
+                          PLACE_LAYER2_BASE_ROTATE_ACCEL_DEG_S2,
+                          1);
+
+                current_joint_0 = target_base_angle;
+                forward_kinematics_default(current_joint_0,
+                                          current_joint_1,
+                                          current_joint_2,
+                                          0,
+                                          &current_arm_x,
+                                          &current_arm_y,
+                                          &current_arm_z);
+
+                base_rotate_start_time = osKernelGetTickCount();
+                step = 2;
+                g_system.sm.state_enter_time = osKernelGetTickCount();
+                break;
+            }
+
+            printf("→ 2. 一层流程：复合运动直达放置点上方\r\n");
             ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 0);
 
             if (ret == 0) {
@@ -580,7 +652,7 @@ void State_MoveToPlace(void) {
                 g_system.sm.state_enter_time = osKernelGetTickCount();
 
                 // 3. 保持悬停状态，不立即释放
-                step = 2;
+                step = 4;
                 run_next = true;
                 /* ================== 修改部分结束 */
             } else {
@@ -589,10 +661,38 @@ void State_MoveToPlace(void) {
             break;
 
         case 2:
+            if (osKernelGetTickCount() - base_rotate_start_time >= PLACE_LAYER2_BASE_ROTATE_SETTLE_MS) {
+                printf("✓ 二层底盘旋转等待完成\r\n");
+                step = 3;
+                run_next = true;
+                g_system.sm.state_enter_time = osKernelGetTickCount();
+            }
+            break;
+
+        case 3:
+            printf("→ 3. 二层专用：移动到放置点上方\r\n");
+            ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 0);
+
+            if (ret == 0) {
+                static uint32_t last_msg_time = 0;
+                if (osKernelGetTickCount() - last_msg_time > 2000) {
+                    printf("✓ [测试模式] 二层已到达目标点上方，保持抓取，不释放！\r\n");
+                    last_msg_time = osKernelGetTickCount();
+                }
+
+                g_system.sm.state_enter_time = osKernelGetTickCount();
+                step = 4;
+                run_next = true;
+            } else {
+                goto ERROR_HANDLER;
+            }
+            break;
+
+        case 4:
             {
                 static uint32_t last_msg_time = 0;
                 if (osKernelGetTickCount() - last_msg_time > 2000) {
-                    printf("✓ [测试模式] 处于悬停点，保持抓取，不释放...\r\n");
+                    printf("✓ [测试模式] 处于第%u层悬停点，保持抓取，不释放...\r\n", place_layer);
                     last_msg_time = osKernelGetTickCount();
                 }
             }
@@ -621,9 +721,16 @@ void State_ReleaseBox(void) {
     static uint32_t timer = 0;
     int ret;
 
+    if (g_reset_release_steps) {
+        step = 0;
+        timer = 0;
+        g_reset_release_steps = false;
+    }
+
     float place_x = g_system.mission.place.x;
     float place_y = g_system.mission.place.y;
     float place_z = g_system.mission.place.z;
+    uint8_t place_layer = g_system.mission.place_layer;
 
     bool run_next = true;
 
@@ -632,7 +739,7 @@ void State_ReleaseBox(void) {
 
         switch (step) {
         case 0:
-            printf("\r\n--- 阶段5: 释放 Z=%.1f ---\r\n", place_z);
+            printf("\r\n--- 阶段5: 释放 第%u层 Z=%.1f ---\r\n", place_layer, place_z);
 
             printf("→ 下压放置\r\n");
             ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, place_z, PICK_PITCH_DEG, MOTION_PLACE_DURATION_S);

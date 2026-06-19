@@ -5,6 +5,8 @@
 #include "pump.h"
 #include "motion.h"
 #include "state_machine.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
@@ -41,7 +43,13 @@ SystemContext_t g_system = {
     },
     .mission = {
         .box = {0, 0, 0},
-        .place = {PLACE_POINT_X_MM, PLACE_POINT_Y_MM, PLACE_POINT_Z_MM}
+        /* 放置点默认值。
+         * 实际比赛时，X/Y 后续可以由小电脑更新；
+         * 如果小电脑没有给放置点 X/Y，就使用 config.h 里的 PLACE_POINT_X/Y_MM。
+         * Z 默认按第一层高度 PLACE_POINT_Z_MM，也就是 PLACE_LAYER1_Z_MM。
+         */
+        .place = {PLACE_POINT_X_MM, PLACE_POINT_Y_MM, PLACE_POINT_Z_MM},
+        .place_layer = 1
     },
     .status = {
         .pump_on = false,
@@ -62,6 +70,61 @@ ProtocolHandler dog_handler;
 
 /* Pending command set by ISR, processed later in task context */
 volatile uint8_t g_pending_dog_cmd_id = 0;
+static volatile uint8_t g_pending_vision_frame[19];
+static volatile uint8_t g_pending_vision_frame_ready = 0;
+
+/* UART1/VOFA 自发自收测试开关：
+ * 0 = 关闭，grab/put/retry 文本命令不会触发状态机
+ * 1 = 开启，可在 VOFA 底部输入框发送 grab/put/retry 来模拟小电脑/狗端指令
+ */
+volatile uint8_t g_self_loopback_enabled = SELF_LOOPBACK_MODE_DEFAULT;
+
+/* 自发自收模式使用的“当前箱子坐标”。
+ *
+ * 初始值来自 config.h 里的 SELF_TEST_BOX_*，方便完全不接相机时也能自测。
+ * 后续只要收到新的相机坐标并完成 Camera->Arm 转换，就会刷新这三个值。
+ * 因此 VOFA 里再发送 grab/retry 时，会使用“刚刚收到的最新相机目标”，
+ * 而不是一直使用固定写死的测试坐标。
+ */
+static float g_self_loopback_box_x = SELF_TEST_BOX_X_MM;
+static float g_self_loopback_box_y = SELF_TEST_BOX_Y_MM;
+static float g_self_loopback_box_z = SELF_TEST_BOX_Z_MM;
+
+static void SelfLoopback_UpdateLatestBoxCoordinate(float x, float y, float z) {
+    g_self_loopback_box_x = x;
+    g_self_loopback_box_y = y;
+    g_self_loopback_box_z = z;
+}
+
+/* 自发自收：写入一组“假想相机已经识别到的箱子坐标”。
+ * 后续 grab/retry 会再置 g_pending_dog_cmd_id=0x01，
+ * 让原有 MyUART_HandlePendingDogCmds() 按真实 START_GRAB 流程继续执行。
+ */
+static void SelfLoopback_LoadBoxCoordinate(float x, float y, float z) {
+    g_system.camera.raw.x = 0.0f;
+    g_system.camera.raw.y = 0.0f;
+    g_system.camera.raw.z = 0.0f;
+    g_system.camera.converted.x = x;
+    g_system.camera.converted.y = y;
+    g_system.camera.converted.z = z;
+    g_system.camera.timestamp = osKernelGetTickCount();
+    g_system.camera.valid = true;
+
+    g_system.mission.box.x = x;
+    g_system.mission.box.y = y;
+    g_system.mission.box.z = z;
+}
+
+/* 自发自收：写入预设放置坐标。
+ * 后续 put 会置 g_pending_dog_cmd_id=0x02，
+ * 让原有状态机按真实 RELEASE 指令继续执行。
+ */
+static void SelfLoopback_LoadPlaceCoordinate(float x, float y, float z, uint8_t layer) {
+    g_system.mission.place.x = x;
+    g_system.mission.place.y = y;
+    g_system.mission.place.z = z;
+    g_system.mission.place_layer = layer;
+}
 
 void MyUART_HandlePendingDogCmds(void) {
     uint8_t cmd = g_pending_dog_cmd_id;
@@ -215,6 +278,124 @@ static void parse_text_command(char* cmd) {
         }
     }
     // reset 命令
+    /* ==================== UART1/VOFA 自发自收测试模式 BEGIN ====================
+     * 用途：
+     *   在 VOFA 底部文本发送栏输入命令，模拟“小电脑/狗”发来的抓取、放下、重抓指令。
+     *   这样可以不接小电脑、不接狗，只用 UART1 调试整套抓放状态机。
+     *
+     * 使用方法：
+     *   1) 先发送：self 1   -> 开启自发自收测试模式
+     *   2) 再发送：grab     -> 写入“最新相机箱子坐标”，并模拟 START_GRAB
+     *   3) 再发送：put 1    -> 写入默认 X/Y + 第一层 Z，并模拟 RELEASE
+     *      或发送：put 2    -> 写入默认 X/Y + 第二层 Z，并模拟 RELEASE
+     *   4) 如需重抓：retry  -> 复用“最新相机箱子坐标”，并模拟 START_GRAB
+     *   5) 发送：self 0     -> 关闭该测试模式
+     *
+     * 坐标来源：
+     *   - 上电后默认为 config.h 中 SELF_TEST_BOX_* 配置的初始测试坐标；
+     *   - 后续只要 UART2 收到真实相机坐标，或者 UART1 手动发送 vision x y z，
+     *     这里的自测箱子坐标就会自动跟随为刚刚转换出的机械臂坐标。
+     *
+     * 注意：
+     *   grab/put/retry 不直接调用运动函数，而是复用 g_pending_dog_cmd_id。
+     *   因此后续仍走原来的 MyUART_HandlePendingDogCmds() 和 StateMachine 流程。
+     * ==================== UART1/VOFA 自发自收测试模式 END ==================== */
+    else if (strcmp(token, "self") == 0 || strcmp(token, "loop") == 0) {
+        char* state_str = strtok(NULL, " \r\n");
+
+        if (state_str) {
+            if (strcmp(state_str, "1") == 0 || strcmp(state_str, "on") == 0) {
+                g_self_loopback_enabled = 1;
+                printf("[CMD] Self-loopback mode ON\r\n");
+                printf("[CMD] Self-loopback current box=(%.1f, %.1f, %.1f)\r\n",
+                       g_self_loopback_box_x,
+                       g_self_loopback_box_y,
+                       g_self_loopback_box_z);
+            } else if (strcmp(state_str, "0") == 0 || strcmp(state_str, "off") == 0) {
+                g_self_loopback_enabled = 0;
+                printf("[CMD] Self-loopback mode OFF\r\n");
+            } else {
+                printf("[CMD] Usage: self <1|0>\r\n");
+            }
+        } else {
+            printf("[CMD] Self-loopback mode: %d\r\n", g_self_loopback_enabled);
+        }
+    }
+    else if (strcmp(token, "grab") == 0) {
+        if (!g_self_loopback_enabled) {
+            printf("[CMD] Self-loopback disabled. Use: self 1\r\n");
+            return;
+        }
+
+        SelfLoopback_LoadBoxCoordinate(g_self_loopback_box_x,
+                                       g_self_loopback_box_y,
+                                       g_self_loopback_box_z);
+        g_pending_dog_cmd_id = 0x01;
+        printf("[CMD] Self grab: box=(%.1f, %.1f, %.1f), pending START_GRAB\r\n",
+               g_system.mission.box.x,
+               g_system.mission.box.y,
+               g_system.mission.box.z);
+    }
+    else if (strcmp(token, "retry") == 0) {
+        if (!g_self_loopback_enabled) {
+            printf("[CMD] Self-loopback disabled. Use: self 1\r\n");
+            return;
+        }
+
+        SelfLoopback_LoadBoxCoordinate(g_self_loopback_box_x,
+                                       g_self_loopback_box_y,
+                                       g_self_loopback_box_z);
+        g_pending_dog_cmd_id = 0x01;
+        printf("[CMD] Self retry: box=(%.1f, %.1f, %.1f), pending START_GRAB\r\n",
+               g_system.mission.box.x,
+               g_system.mission.box.y,
+               g_system.mission.box.z);
+    }
+    else if (strcmp(token, "put") == 0) {
+        if (!g_self_loopback_enabled) {
+            printf("[CMD] Self-loopback disabled. Use: self 1\r\n");
+            return;
+        }
+
+        char* layer_str = strtok(NULL, " \r\n");
+        uint8_t place_layer = 1;
+        float place_z = SELF_TEST_PLACE_LAYER1_Z_MM;
+
+        /* 自发自收放置层数选择：
+         *   put 1：放第一层，Z 使用 SELF_TEST_PLACE_LAYER1_Z_MM；
+         *   put 2：放第二层，Z 使用 SELF_TEST_PLACE_LAYER2_Z_MM；
+         *   put  ：不带参数时默认按第一层处理，方便临时手动测试。
+         *
+         * 当前自测模式下，放置点 X/Y 使用 config.h 中的 SELF_TEST_PLACE_X/Y_MM。
+         * 以后如果小电脑协议里带了放置点 X/Y，可以在正式指令解析处更新 g_system.mission.place.x/y；
+         * 没收到小电脑 X/Y 时，就继续使用这里的默认 X/Y。
+         */
+        if (layer_str) {
+            if (strcmp(layer_str, "1") == 0) {
+                place_layer = 1;
+                place_z = SELF_TEST_PLACE_LAYER1_Z_MM;
+            } else if (strcmp(layer_str, "2") == 0) {
+                place_layer = 2;
+                place_z = SELF_TEST_PLACE_LAYER2_Z_MM;
+            } else {
+                printf("[CMD] Usage: put <1|2>\r\n");
+                printf("[CMD]   put 1 -> place layer 1, z=%.1fmm\r\n", SELF_TEST_PLACE_LAYER1_Z_MM);
+                printf("[CMD]   put 2 -> place layer 2, z=%.1fmm\r\n", SELF_TEST_PLACE_LAYER2_Z_MM);
+                return;
+            }
+        }
+
+        SelfLoopback_LoadPlaceCoordinate(SELF_TEST_PLACE_X_MM,
+                                         SELF_TEST_PLACE_Y_MM,
+                                         place_z,
+                                         place_layer);
+        g_pending_dog_cmd_id = 0x02;
+        printf("[CMD] Self put layer %u: place=(%.1f, %.1f, %.1f), pending RELEASE\r\n",
+               place_layer,
+               g_system.mission.place.x,
+               g_system.mission.place.y,
+               g_system.mission.place.z);
+    }
     else if (strcmp(token, "reset") == 0) {
         printf("[CMD] Software reset...\r\n");
         osDelay(100);
@@ -227,6 +408,10 @@ static void parse_text_command(char* cmd) {
         printf("                          1=base, 2=big_arm, 3=small_arm\r\n");
         printf("mode <auto|test|follow> - Switch work mode\r\n");
         printf("pump <on|off>           - Control pump\r\n");
+        printf("self <1|0>              - Enable/disable UART1 self-loopback test mode\r\n");
+        printf("grab                    - Self mode: use latest camera box coordinate and start grab\r\n");
+        printf("put <1|2>               - Self mode: place to layer 1 or layer 2 and release\r\n");
+        printf("retry                   - Self mode: reuse latest camera box coordinate and start grab\r\n");
         printf("reset                   - Software reset\r\n");
         printf("vision <x> <y> <z>      - Simulate vision coordinates (cm)\r\n");
         printf("                         Example: vision 0.1 2.9 22.0\r\n");
@@ -272,6 +457,26 @@ void DogCmd_Callback(uint8_t* buf) {
 /* Forward declaration for vision frame handling used by USART2 parser */
 void Vision_Callback(uint8_t* buf);
 
+void MyUART_HandlePendingVisionFrame(void) {
+    uint8_t frame[19];
+
+    if (!g_pending_vision_frame_ready) {
+        return;
+    }
+
+    taskENTER_CRITICAL();
+    if (g_pending_vision_frame_ready) {
+        memcpy(frame, (const void*)g_pending_vision_frame, sizeof(frame));
+        g_pending_vision_frame_ready = 0;
+    } else {
+        taskEXIT_CRITICAL();
+        return;
+    }
+    taskEXIT_CRITICAL();
+
+    Vision_Callback(frame);
+}
+
 /* 新增：USART2 专属双协议解析器 */
 void USART2_RxParser(uint8_t byte) {
     static uint8_t rx_buf[25];
@@ -307,7 +512,8 @@ void USART2_RxParser(uint8_t byte) {
         if (index == payload_len) { // 不同的第二个帧头来设置接受字节长度
             if (rx_buf[payload_len - 1] == 0x0D) {
                 if (is_coord_frame) {
-                    Vision_Callback(rx_buf); // 坐标包处理
+                    memcpy((void*)g_pending_vision_frame, rx_buf, 19);
+                    g_pending_vision_frame_ready = 1;
                 } else {
                     uint8_t checksum = 0;
                     for (uint8_t i = 0; i < 4; i++) {
@@ -575,11 +781,21 @@ void Simulate_VisionCoordinates(float cam_x, float cam_y, float cam_z) {
     g_system.camera.converted.y = arm_y;
     g_system.camera.converted.z = arm_z;
 
+    /* 自发自收模式的箱子坐标也跟随这次模拟相机结果。
+     * 调试时可以先在 VOFA 发送 vision x y z 更新目标，再发送 grab/retry 触发抓取流程。
+     * 如果从未收到过模拟或真实相机坐标，则仍使用 config.h 里的 SELF_TEST_BOX_* 初始值。
+     */
+    SelfLoopback_UpdateLatestBoxCoordinate(arm_x, arm_y, arm_z);
+
     // 打印模拟数据
     printf("\r\n[Vision-SIM] 模拟视觉数据: Cam(%.1f, %.1f, %.1f)cm\r\n", 
            cam_x, cam_y, cam_z);
     printf("[Vision-SIM] 转换后目标: Arm(%.1f, %.1f, %.1f)mm\r\n", 
            arm_x, arm_y, arm_z);
+    printf("[SelfLoopback] 自测箱子坐标已跟随模拟相机: (%.1f, %.1f, %.1f)mm\r\n",
+           g_self_loopback_box_x,
+           g_self_loopback_box_y,
+           g_self_loopback_box_z);
 
     // 逻辑处理（与真实视觉数据相同）
     if (g_system.sm.current_state == STATE_IDLE) {
@@ -643,11 +859,21 @@ void Vision_Callback(uint8_t* buf) {
     g_system.camera.converted.y = arm_y;
     g_system.camera.converted.z = arm_z;
 
+    /* 自发自收模式的箱子坐标跟随真实相机结果。
+     * grab/retry 只是模拟“狗端允许抓取”的动作指令，目标点应当取最近一次相机解析出的箱子位置。
+     * 如果真实相机还没有发过数据，则缓存保持为 config.h 中 SELF_TEST_BOX_* 的初始值。
+     */
+    SelfLoopback_UpdateLatestBoxCoordinate(arm_x, arm_y, arm_z);
+
     // 打印接收到的原始数据
     printf("\r\n[Vision] 收到原始数据: Cam(%.1f, %.1f, %.1f)cm\r\n", 
            cam_x, cam_y, cam_z);
     printf("[Vision] 转换后目标: Arm(%.1f, %.1f, %.1f)mm\r\n", 
            arm_x, arm_y, arm_z);
+    printf("[SelfLoopback] 自测箱子坐标已跟随真实相机: (%.1f, %.1f, %.1f)mm\r\n",
+           g_self_loopback_box_x,
+           g_self_loopback_box_y,
+           g_self_loopback_box_z);
 
     // 3. 逻辑处理
     if (g_system.sm.current_state == STATE_IDLE) {

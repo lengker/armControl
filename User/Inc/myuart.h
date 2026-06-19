@@ -97,6 +97,12 @@ void UART2_Report_Placed(void);
 void Simulate_VisionCoordinates(float cam_x, float cam_y, float cam_z);
 
 /**
+ * @brief 处理在中断中缓存的视觉数据帧
+ * @note 由状态机主循环定期调用，在任务上下文执行校验、坐标转换和打印
+ */
+void MyUART_HandlePendingVisionFrame(void);
+
+/**
  * @brief 处理在中断中接收到但需在任务上下文处理的狗命令
  * @note 由状态机主循环定期调用，在线程上下文执行实际的状态转换
  */

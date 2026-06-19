@@ -107,6 +107,7 @@ typedef struct {
     struct {
         Coordinate3D_t box;        /**< 箱子坐标 (mm) */
         Coordinate3D_t place;      /**< 放置点坐标 (mm) */
+        uint8_t place_layer;       /**< 放置层数：1=第一层，2=第二层 */
     } mission;                     /**< 任务相关坐标 */
     
     struct {
