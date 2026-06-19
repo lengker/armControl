@@ -109,6 +109,7 @@ typedef struct {
         Coordinate3D_t place;      /**< 放置点坐标 (mm) */
         uint8_t place_layer;       /**< 放置层数：1=第一层，2=第二层 */
         uint8_t pick_ik_retry_count; /**< 抓取抬升 IK 失败后的自动回收重试次数 */
+        bool place_release_requested; /**< 已收到狗端放置指令，允许移动到放置点并释放 */
     } mission;                     /**< 任务相关坐标 */
     
     struct {

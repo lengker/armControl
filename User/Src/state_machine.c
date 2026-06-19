@@ -246,6 +246,7 @@ void StateMachine_Reset(bool clear_retry) {
     g_system.sm.current_state = STATE_IDLE;
     g_system.sm.state_enter_time = osKernelGetTickCount();
     g_system.sm.timeout_flag = false;
+    g_system.mission.place_release_requested = false;
 
     if (clear_retry) {
         g_system.sm.retry_count = 0;
@@ -637,11 +638,13 @@ void State_LiftBox(void) {
 void State_MoveToPlace(void) {
     static uint8_t step = 0;
     static uint32_t base_rotate_start_time = 0;
+    static uint32_t last_wait_msg_time = 0;
     int ret;
 
     if (g_reset_move_to_place_steps) {
         step = 0;
         base_rotate_start_time = 0;
+        last_wait_msg_time = 0;
         g_reset_move_to_place_steps = false;
     }
 
@@ -660,23 +663,45 @@ void State_MoveToPlace(void) {
 
         switch (step) {
         case 0:
-            printf("\r\n--- 阶段4: 安全避障并送出 ---\r\n");
+            /* 抓取完成后，狗还需要带着箱子移动到放置区。
+             * 新协议中放置层数随 0x02 指令一起发来，因此这里不能提前移动到放置点。
+             * 只有收到合法的 0x02 + 层数参数后，才进入后续一层/二层放置路径。
+             */
+            if (!g_system.mission.place_release_requested) {
+                if (osKernelGetTickCount() - last_wait_msg_time > 2000) {
+                    printf("✓ 等待狗到达放置区并发送放置指令 AA 99 02 <10|20> checksum 0D...\r\n");
+                    last_wait_msg_time = osKernelGetTickCount();
+                }
+                g_system.sm.state_enter_time = osKernelGetTickCount();
+                osDelay(100);
+                break;
+            }
+
+            printf("\r\n--- 阶段4: 收到第%u层放置请求，安全避障并送出 ---\r\n", place_layer);
             printf("→ 1. 伸长避障 (X=%.1f)\r\n", SAFE_CLEARANCE_RADIUS);
+
+            step = 1;
+            run_next = true;
+            g_system.sm.state_enter_time = osKernelGetTickCount();
+            break;
+
+        case 1:
+            printf("→ 2. 伸长避障 (X=%.1f)\r\n", SAFE_CLEARANCE_RADIUS);
 
             // 第一步：直伸出，将旋转半径拉大，避开近端相机
             ret = Motion_MoveToXYZ_RuckigSmooth(SAFE_CLEARANCE_RADIUS, 0.0f, current_arm_z, PICK_PITCH_DEG, 2.0f);
             if (ret != 0) goto ERROR_HANDLER;
 
-            step++;
+            step = 2;
             run_next = true; // 【瞬间接续】伸展到位瞬间，立刻切入下一步
             g_system.sm.state_enter_time = osKernelGetTickCount();
             break;
 
-        case 1:
+        case 2:
             if (place_layer == 2) {
                 float target_base_angle = CalculatePlaceBaseAngleDeg(place_x, place_y);
 
-                printf("→ 2. 二层专用：保持Z不变，只旋转底盘到 %.1f°\r\n", target_base_angle);
+                printf("→ 3. 二层专用：保持Z不变，只旋转底盘到 %.1f°\r\n", target_base_angle);
 
                 /* 二层放置时，箱子底部离第一层很近。
                  * 这里故意不让大小臂同时联动，只让底盘转到放置方向：
@@ -703,81 +728,45 @@ void State_MoveToPlace(void) {
                                           &current_arm_z);
 
                 base_rotate_start_time = osKernelGetTickCount();
-                step = 2;
+                step = 3;
                 g_system.sm.state_enter_time = osKernelGetTickCount();
                 break;
             }
 
-            printf("→ 2. 一层流程：复合运动直达放置点上方\r\n");
+            printf("→ 3. 一层流程：复合运动直达放置点上方\r\n");
             ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 0);
 
             if (ret == 0) {
-                /* ================== 修改部分开始 ================== */
-                // 打印提示，让我们知道它现在处于“长久抓取”模式
-                static uint32_t last_msg_time = 0;
-                if (osKernelGetTickCount() - last_msg_time > 2000) {
-                    printf("✓ [测试模式] 已到达目标点上方，保持抓取，不释放！\r\n");
-                    last_msg_time = osKernelGetTickCount();
-                }
-
-                // 1. 【注释掉下面这一行】阻止进入释放阶段
-                // StateMachine_Transition(STATE_RELEASE_ALL);
-
-                // 2. 【核心】不断刷新进入时间，防止触发 StateMachine_CheckTimeout()
-                // 如果不刷这个时间，系统过几秒会认为超时，自动跳入 ERROR 状态并关泵。
-                g_system.sm.state_enter_time = osKernelGetTickCount();
-
-                // 3. 保持悬停状态，不立即释放
-                step = 4;
-                run_next = true;
-                /* ================== 修改部分结束 */
+                printf("✓ 一层已到达放置点上方，进入释放流程\r\n");
+                g_system.mission.place_release_requested = false;
+                step = 0;
+                StateMachine_Transition(STATE_RELEASE_ALL);
             } else {
                 goto ERROR_HANDLER;
-            }
-            break;
-
-        case 2:
-            if (osKernelGetTickCount() - base_rotate_start_time >= PLACE_LAYER2_BASE_ROTATE_SETTLE_MS) {
-                printf("✓ 二层底盘旋转等待完成\r\n");
-                step = 3;
-                run_next = true;
-                g_system.sm.state_enter_time = osKernelGetTickCount();
             }
             break;
 
         case 3:
-            printf("→ 3. 二层专用：移动到放置点上方\r\n");
-            ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 0);
-
-            if (ret == 0) {
-                static uint32_t last_msg_time = 0;
-                if (osKernelGetTickCount() - last_msg_time > 2000) {
-                    printf("✓ [测试模式] 二层已到达目标点上方，保持抓取，不释放！\r\n");
-                    last_msg_time = osKernelGetTickCount();
-                }
-
-                g_system.sm.state_enter_time = osKernelGetTickCount();
+            if (osKernelGetTickCount() - base_rotate_start_time >= PLACE_LAYER2_BASE_ROTATE_SETTLE_MS) {
+                printf("✓ 二层底盘旋转等待完成\r\n");
                 step = 4;
                 run_next = true;
-            } else {
-                goto ERROR_HANDLER;
+                g_system.sm.state_enter_time = osKernelGetTickCount();
             }
             break;
 
         case 4:
-            {
-                static uint32_t last_msg_time = 0;
-                if (osKernelGetTickCount() - last_msg_time > 2000) {
-                    printf("✓ [测试模式] 处于第%u层悬停点，保持抓取，不释放...\r\n", place_layer);
-                    last_msg_time = osKernelGetTickCount();
-                }
+            printf("→ 4. 二层专用：移动到放置点上方\r\n");
+            ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 0);
+
+            if (ret == 0) {
+                printf("✓ 二层已到达放置点上方，进入释放流程\r\n");
+                g_system.mission.place_release_requested = false;
+                step = 0;
+                StateMachine_Transition(STATE_RELEASE_ALL);
+            } else {
+                goto ERROR_HANDLER;
             }
-            /* 这里是“等待狗移动到放置区并发送 put 指令”的悬停等待状态。
-             * 等待本身不应该触发状态机超时，否则狗还在移动时机械臂会误判故障并关泵。
-             * 运动过程的保护仍由各个 Motion_* 函数自己的返回值和内部超时负责。
-             */
-            g_system.sm.state_enter_time = osKernelGetTickCount();
-            osDelay(100);
             break;
         }
     }

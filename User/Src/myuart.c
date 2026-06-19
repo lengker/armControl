@@ -50,7 +50,8 @@ SystemContext_t g_system = {
          */
         .place = {PLACE_POINT_X_MM, PLACE_POINT_Y_MM, PLACE_POINT_Z_MM},
         .place_layer = 1,
-        .pick_ik_retry_count = 0
+        .pick_ik_retry_count = 0,
+        .place_release_requested = false
     },
     .status = {
         .pump_on = false,
@@ -71,6 +72,7 @@ ProtocolHandler dog_handler;
 
 /* Pending command set by ISR, processed later in task context */
 volatile uint8_t g_pending_dog_cmd_id = 0;
+volatile uint8_t g_pending_dog_cmd_param = 0;
 static volatile uint8_t g_pending_vision_frame[19];
 static volatile uint8_t g_pending_vision_frame_ready = 0;
 
@@ -128,12 +130,23 @@ static void SelfLoopback_LoadPlaceCoordinate(float x, float y, float z, uint8_t 
 }
 
 void MyUART_HandlePendingDogCmds(void) {
-    uint8_t cmd = g_pending_dog_cmd_id;
-    if (cmd == 0) return;
-    g_pending_dog_cmd_id = 0; // clear immediately
+    uint8_t cmd;
+    uint8_t param;
 
-    printf("\r\n[USART-RX] HandlePendingDogCmds() cmd=0x%02X current_state=%s camera_valid=%d raw=(%.1f,%.1f,%.1f) converted=(%.1f,%.1f,%.1f) mission_box=(%.1f,%.1f,%.1f)\r\n",
+    taskENTER_CRITICAL();
+    cmd = g_pending_dog_cmd_id;
+    param = g_pending_dog_cmd_param;
+    if (cmd != 0) {
+        g_pending_dog_cmd_id = 0; // clear immediately
+        g_pending_dog_cmd_param = 0;
+    }
+    taskEXIT_CRITICAL();
+
+    if (cmd == 0) return;
+
+    printf("\r\n[USART-RX] HandlePendingDogCmds() cmd=0x%02X param=0x%02X current_state=%s camera_valid=%d raw=(%.1f,%.1f,%.1f) converted=(%.1f,%.1f,%.1f) mission_box=(%.1f,%.1f,%.1f)\r\n",
            cmd,
+           param,
            StateMachine_GetStateName(g_system.sm.current_state),
            g_system.camera.valid,
            g_system.camera.raw.x, g_system.camera.raw.y, g_system.camera.raw.z,
@@ -163,9 +176,26 @@ void MyUART_HandlePendingDogCmds(void) {
             }
             break;
         case 0x02:
-            printf("\r\n[USART-RX] Process pending [02] -> RELEASE_ALL\r\n");
+            printf("\r\n[USART-RX] Process pending [02] -> PLACE_REQUEST\r\n");
             if (g_system.sm.current_state == STATE_MOVE_TO_PLACE) {
-                StateMachine_Transition(STATE_RELEASE_ALL);
+                if (param == 0x10) {
+                    g_system.mission.place_layer = 1;
+                    g_system.mission.place.z = PLACE_LAYER1_Z_MM;
+                } else if (param == 0x20) {
+                    g_system.mission.place_layer = 2;
+                    g_system.mission.place.z = PLACE_LAYER2_Z_MM;
+                } else {
+                    printf("[USART-RX] 警告：放置指令参数非法 param=0x%02X，应为 0x10(一层) 或 0x20(二层)，拒绝释放！\r\n",
+                           param);
+                    break;
+                }
+
+                g_system.mission.place_release_requested = true;
+                printf("[USART-RX] 放置请求已接受：第%u层 place=(%.1f, %.1f, %.1f)，开始移动到放置点。\r\n",
+                       g_system.mission.place_layer,
+                       g_system.mission.place.x,
+                       g_system.mission.place.y,
+                       g_system.mission.place.z);
             } else {
                 printf("[USART-RX] 警告：当前不在悬停等待状态，拒绝释放！\r\n");
             }
@@ -362,6 +392,7 @@ static void parse_text_command(char* cmd) {
         char* layer_str = strtok(NULL, " \r\n");
         uint8_t place_layer = 1;
         float place_z = SELF_TEST_PLACE_LAYER1_Z_MM;
+        uint8_t place_param = 0x10;
 
         /* 自发自收放置层数选择：
          *   put 1：放第一层，Z 使用 SELF_TEST_PLACE_LAYER1_Z_MM；
@@ -376,9 +407,11 @@ static void parse_text_command(char* cmd) {
             if (strcmp(layer_str, "1") == 0) {
                 place_layer = 1;
                 place_z = SELF_TEST_PLACE_LAYER1_Z_MM;
+                place_param = 0x10;
             } else if (strcmp(layer_str, "2") == 0) {
                 place_layer = 2;
                 place_z = SELF_TEST_PLACE_LAYER2_Z_MM;
+                place_param = 0x20;
             } else {
                 printf("[CMD] Usage: put <1|2>\r\n");
                 printf("[CMD]   put 1 -> place layer 1, z=%.1fmm\r\n", SELF_TEST_PLACE_LAYER1_Z_MM);
@@ -392,6 +425,7 @@ static void parse_text_command(char* cmd) {
                                          place_z,
                                          place_layer);
         g_pending_dog_cmd_id = 0x02;
+        g_pending_dog_cmd_param = place_param;
         printf("[CMD] Self put layer %u: place=(%.1f, %.1f, %.1f), pending RELEASE\r\n",
                place_layer,
                g_system.mission.place.x,
@@ -452,7 +486,9 @@ static void parse_text_command(char* cmd) {
 /* 新增：二进制指令回调函数 */
 void DogCmd_Callback(uint8_t* buf) {
     uint8_t cmd_id = buf[2];
+    uint8_t cmd_param = buf[3];
     // 在中断上下文仅设置待处理命令，由任务上下文处理
+    g_pending_dog_cmd_param = cmd_param;
     g_pending_dog_cmd_id = cmd_id ? cmd_id : 0xFF;
 }
 
@@ -569,7 +605,7 @@ static void parse_binary_dog_frame(uint8_t byte, const char* tag) {
                 for (int i = 0; i < 4; ++i) cs += rx[i];
                 if (cs == rx[4]) {
                     // valid command
-                    printf("[%s] DOG binary command accepted: id=0x%02X\r\n", tag, rx[2]);
+                    printf("[%s] DOG binary command accepted: id=0x%02X param=0x%02X\r\n", tag, rx[2], rx[3]);
                     DogCmd_Callback(rx);
                 } else {
                     printf("[%s] 警告：校验失败，丢弃数据包！\r\n", tag);
