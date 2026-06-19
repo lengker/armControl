@@ -49,7 +49,8 @@ SystemContext_t g_system = {
          * Z 默认按第一层高度 PLACE_POINT_Z_MM，也就是 PLACE_LAYER1_Z_MM。
          */
         .place = {PLACE_POINT_X_MM, PLACE_POINT_Y_MM, PLACE_POINT_Z_MM},
-        .place_layer = 1
+        .place_layer = 1,
+        .pick_ik_retry_count = 0
     },
     .status = {
         .pump_on = false,
@@ -147,6 +148,7 @@ void MyUART_HandlePendingDogCmds(void) {
                     g_system.mission.box.x = g_system.camera.converted.x;
                     g_system.mission.box.y = g_system.camera.converted.y;
                     g_system.mission.box.z = g_system.camera.converted.z;
+                    g_system.mission.pick_ik_retry_count = 0;
                     printf("[USART-RX] Box coordinate accepted: (%.1f, %.1f, %.1f)\r\n",
                            g_system.mission.box.x,
                            g_system.mission.box.y,

@@ -87,6 +87,53 @@ static float CalculatePlaceBaseAngleDeg(float x, float y) {
     return ClampFloatLocal(atan2f(y, x) * rad_to_deg, J0_MIN, J0_MAX);
 }
 
+static bool TryPullBackBoxForIkRetry(uint8_t failed_step, int ret) {
+    if (ret != -11) {
+        return false;
+    }
+
+    if (g_system.mission.pick_ik_retry_count >= PICK_IK_RETRY_MAX_COUNT) {
+        printf("[IK-Retry] 抬升步骤%u IK failed，但已达到最大回收重试次数 %u，停止重试。\r\n",
+               failed_step,
+               (unsigned int)PICK_IK_RETRY_MAX_COUNT);
+        return false;
+    }
+
+    float old_x = g_system.mission.box.x;
+    float old_y = g_system.mission.box.y;
+    float old_z = g_system.mission.box.z;
+    float radius = sqrtf(old_x * old_x + old_y * old_y);
+
+    if (radius <= (PICK_IK_RETRY_PULLBACK_MM + 1.0f)) {
+        printf("[IK-Retry] 抬升步骤%u IK failed，但当前半径 %.1fmm 太小，无法继续向原点回收。\r\n",
+               failed_step,
+               radius);
+        return false;
+    }
+
+    float new_radius = radius - PICK_IK_RETRY_PULLBACK_MM;
+    float scale = new_radius / radius;
+    float new_x = old_x * scale;
+    float new_y = old_y * scale;
+
+    g_system.mission.pick_ik_retry_count++;
+    g_system.mission.box.x = new_x;
+    g_system.mission.box.y = new_y;
+    g_system.mission.box.z = old_z;
+
+    printf("[IK-Retry] 第%u/%u次自动回收重试，触发步骤=%u ret=%d\r\n",
+           g_system.mission.pick_ik_retry_count,
+           (unsigned int)PICK_IK_RETRY_MAX_COUNT,
+           failed_step,
+           ret);
+    printf("[IK-Retry] 原箱子坐标: (%.1f, %.1f, %.1f), 半径=%.1fmm\r\n",
+           old_x, old_y, old_z, radius);
+    printf("[IK-Retry] 新箱子坐标: (%.1f, %.1f, %.1f), 半径=%.1fmm，向原点回收 %.1fmm\r\n",
+           new_x, new_y, old_z, new_radius, PICK_IK_RETRY_PULLBACK_MM);
+
+    return true;
+}
+
 /**
  * @brief 初始化状态机
  */
@@ -202,6 +249,7 @@ void StateMachine_Reset(bool clear_retry) {
 
     if (clear_retry) {
         g_system.sm.retry_count = 0;
+        g_system.mission.pick_ik_retry_count = 0;
     }
 
     // 确保气泵关闭
@@ -445,7 +493,17 @@ void State_GrabBox(void) {
         case 3: // 第一段抬升
             printf("\n→ 第一段抬升\r\n");
             ret = Motion_MoveToXYZ_RuckigSmooth(grab_x, grab_y, grab_z + 70.0f, PICK_PITCH_DEG, 3.0f);
-            if (ret != 0) goto ERROR_HANDLER;
+            if (ret != 0) {
+                if (TryPullBackBoxForIkRetry(step, ret)) {
+                    Pump_Off();
+                    g_system.status.pump_on = false;
+                    step = 0;
+                    timer = 0;
+                    StateMachine_Transition(STATE_MOVE_TO_BOX1);
+                    return;
+                }
+                goto ERROR_HANDLER;
+            }
 
             step++;
             run_next = true; // 【瞬间接续】
@@ -455,7 +513,17 @@ void State_GrabBox(void) {
         case 4: // 第二段抬升
             printf("\n→ 第二段抬升\r\n");
             ret = Motion_MoveToXYZ_RuckigSmooth(grab_x, grab_y + 30.0f, grab_z + 140.0f, PICK_PITCH_DEG, 3.0f);
-            if (ret != 0) goto ERROR_HANDLER;
+            if (ret != 0) {
+                if (TryPullBackBoxForIkRetry(step, ret)) {
+                    Pump_Off();
+                    g_system.status.pump_on = false;
+                    step = 0;
+                    timer = 0;
+                    StateMachine_Transition(STATE_MOVE_TO_BOX1);
+                    return;
+                }
+                goto ERROR_HANDLER;
+            }
 
             step++;
             run_next = true; // 【瞬间接续】
@@ -471,6 +539,14 @@ void State_GrabBox(void) {
                 step = 0;
                 StateMachine_Transition(STATE_LIFT_BOX1);
             } else {
+                if (TryPullBackBoxForIkRetry(step, ret)) {
+                    Pump_Off();
+                    g_system.status.pump_on = false;
+                    step = 0;
+                    timer = 0;
+                    StateMachine_Transition(STATE_MOVE_TO_BOX1);
+                    return;
+                }
                 goto ERROR_HANDLER;
             }
             break;
@@ -479,7 +555,7 @@ void State_GrabBox(void) {
     return;
 
 ERROR_HANDLER:
-    printf("[错误] 阶段2失败\r\n");
+    printf("[错误] 阶段2失败, ret=%d\r\n", ret);
     UART2_Report_OutOfLimit(); // 汇报当前接受到的坐标无法抓取
     step = 0;
     Pump_Off();
@@ -696,6 +772,10 @@ void State_MoveToPlace(void) {
                     last_msg_time = osKernelGetTickCount();
                 }
             }
+            /* 这里是“等待狗移动到放置区并发送 put 指令”的悬停等待状态。
+             * 等待本身不应该触发状态机超时，否则狗还在移动时机械臂会误判故障并关泵。
+             * 运动过程的保护仍由各个 Motion_* 函数自己的返回值和内部超时负责。
+             */
             g_system.sm.state_enter_time = osKernelGetTickCount();
             osDelay(100);
             break;

@@ -11,6 +11,13 @@
 #define PICK_SAFE_LIFT_HEIGHT_MM    250.0f   // 抓取后抬升到的绝对高度（安全高度）
 #define PICK_PITCH_DEG              -90.0f   // 抓取时俯仰角（垂直向下）
 
+/* 抓取后抬升 IK 失败自动重试参数。
+ * 场景：箱子坐标太靠外时，能下压抓到，但后续抬升姿态可能 IK 无解或超限。
+ * 处理：每次失败后，把箱子 X/Y 沿着“朝机械臂原点方向”回收一小段，再重新抓。
+ */
+#define PICK_IK_RETRY_PULLBACK_MM   20.0f    // 每次重试时，XY 平面向原点回收的距离
+#define PICK_IK_RETRY_MAX_COUNT     2        // 最多自动回收重试次数
+
 // 注意：抬升采用分段策略（避免远距离低位置时IK无解）
 // 1. 先在原地小幅抬升50mm
 // 2. 然后Y方向收回100mm，同时抬升50mm

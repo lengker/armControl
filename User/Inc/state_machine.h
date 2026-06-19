@@ -16,7 +16,7 @@
 #include "types.h"
 
 /* ========== 状态机配置参数 ========== */
-#define SM_TIMEOUT_IDLE_MS          60000   /**< 待机状态超时 (60s) */
+#define SM_TIMEOUT_IDLE_MS          0xFFFFFFFF /**< 待机/等待狗到位状态不超时 */
 #define SM_TIMEOUT_MOVE_MS          10000   /**< 移动状态超时 (10s) */
 #define SM_TIMEOUT_GRAB_MS          15000    /**< 抓取状态超时 (5s) */
 #define SM_TIMEOUT_LIFT_MS          5000    /**< 抬升状态超时 (5s) */
