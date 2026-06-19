@@ -15,6 +15,13 @@
 
 #define ENABLE_INPUT_VALIDITY_CHECK 1   /* 输入合法性检查。为 0 时不编译空指针判断等检查，可减小程序体积、加快处理速度。 */
 
+/* 高频 CAN 调试打印开关。
+ * Ruckig 运动时每 20ms 会给 3 个电机连续下发 set_angle。
+ * 如果这里每次都 printf，会把串口和 CPU 占满，直接造成机械臂动作卡顿。
+ * 现场默认关闭；需要排查 CAN 帧内容时临时改为 1。
+ */
+#define DREMPOWER_CAN_VERBOSE 0
+
 #define SERVO_MALLOC(size) malloc(size) /* 如果使用了操作系统，需要将这个函数换成操作系统对应的函数 */
 #define SERVO_FREE(ptr) free(ptr)       /* 如果使用了操作系统，需要将这个函数换成操作系统对应的函数 */
 #define SERVO_DELAY(n) HAL_Delay(n)     /* 如果使用了操作系统，需要将这个函数换成操作系统对应的函数 */
@@ -38,10 +45,12 @@ int8_t enable_replay_state = 1;  //如需要打开运动控制指令实时状态
 void send_command(uint8_t id_num, char cmd, unsigned char *data,uint8_t rt )
 {
     uint32_t id_list = (((uint32_t)id_num) << 5) | (uint32_t)(uint8_t)cmd;
-    printf("[CAN] send_command id_num=%u cmd=0x%02X id_list=0x%03X len=8 data=%p rt=%u\r\n",
-           id_num, (uint8_t)cmd, id_list, (void*)data, rt);
+#if DREMPOWER_CAN_VERBOSE
+    printf("[CAN] send_command id_num=%u cmd=0x%02X id_list=0x%03lX len=8 data=%p rt=%u\r\n",
+           id_num, (uint8_t)cmd, (unsigned long)id_list, (void*)data, rt);
+#endif
     if (id_list >= 0x800U) {
-        printf("[CAN][ERROR] invalid standard ID 0x%03X, abort send\r\n", id_list);
+        printf("[CAN][ERROR] invalid standard ID 0x%03lX, abort send\r\n", (unsigned long)id_list);
         return;
     }
     if (!data) {
@@ -481,8 +490,10 @@ void preset_torque(uint8_t id_num, float torque, float param, int mode)
  */
 void set_angle(uint8_t id_num, float angle, float speed, float param, int mode)
 {
+#if DREMPOWER_CAN_VERBOSE
     printf("[CAN] set_angle id=%u angle=%.2f speed=%.2f param=%.2f mode=%d\r\n",
            id_num, angle, speed, param, mode);
+#endif
     float factor = 0.01;
     if (mode == 0)
     {
@@ -497,9 +508,11 @@ void set_angle(uint8_t id_num, float angle, float speed, float param, int mode)
 
         format_data(value_data,type_data,3,"encode");
 
+#if DREMPOWER_CAN_VERBOSE
         printf("[CAN] set_angle mode0 -> cmd=0x19 data=[%02X %02X %02X %02X %02X %02X %02X %02X]\r\n",
                data_list.byte_data[0], data_list.byte_data[1], data_list.byte_data[2], data_list.byte_data[3],
                data_list.byte_data[4], data_list.byte_data[5], data_list.byte_data[6], data_list.byte_data[7]);
+#endif
         send_command(id_num,0x19,data_list.byte_data,0);
     }
     else if (mode == 1)

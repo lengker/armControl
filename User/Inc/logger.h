@@ -27,7 +27,7 @@ typedef enum {
 
 /* ========== 日志配置 ========== */
 #ifndef LOG_LEVEL
-#define LOG_LEVEL LOG_LEVEL_INFO  /**< 默认日志等级 */
+#define LOG_LEVEL LOG_LEVEL_ERROR  /**< 默认日志等级 */
 #endif
 
 #define LOG_ENABLE_TIMESTAMP  1   /**< 启用时间戳 */

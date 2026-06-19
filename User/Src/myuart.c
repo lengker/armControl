@@ -64,6 +64,8 @@ SystemContext_t g_system = {
 uint8_t vofa_buf[10];
 uint8_t vision_buf[25];
 uint8_t dog_buf[8];
+static char usart1_text_buf[64];
+static uint8_t usart1_text_index = 0;
 
 /* ========== 协议处理器实例 ========== */
 ProtocolHandler vofa_handler;
@@ -628,6 +630,40 @@ void USART1_DogParser(uint8_t byte) {
     parse_binary_dog_frame(byte, "USART1-RX");
 }
 
+/* USART1 文本命令解析入口。
+ * VOFA 底部输入栏发送的 help/self/grab/put/vision 等都是 ASCII 文本，
+ * 这些字节不会以 0xFF 或 0xAA 开头，因此不能走 VOFA/DOG 二进制帧解析。
+ * 这里把普通可打印字符缓存起来，遇到 \r 或 \n 后再交给 parse_text_command()。
+ */
+static void USART1_TextParser(uint8_t byte) {
+    if (byte == '\r' || byte == '\n') {
+        if (usart1_text_index > 0) {
+            usart1_text_buf[usart1_text_index] = '\0';
+            parse_text_command(usart1_text_buf);
+            usart1_text_index = 0;
+        }
+        return;
+    }
+
+    if (byte == '\b' || byte == 0x7F) {
+        if (usart1_text_index > 0) {
+            usart1_text_index--;
+        }
+        return;
+    }
+
+    if (byte < 0x20 || byte > 0x7E) {
+        return;
+    }
+
+    if (usart1_text_index < sizeof(usart1_text_buf) - 1) {
+        usart1_text_buf[usart1_text_index++] = (char)byte;
+    } else {
+        usart1_text_index = 0;
+        printf("[USART1-TEXT] 命令过长，已丢弃。请重新输入。\r\n");
+    }
+}
+
 static void uart_rearm_rx(UART_HandleTypeDef *huart, ProtocolHandler *ph, const char* name) {
     HAL_StatusTypeDef ret;
 
@@ -637,6 +673,9 @@ static void uart_rearm_rx(UART_HandleTypeDef *huart, ProtocolHandler *ph, const 
 
     ret = HAL_UART_Receive_IT(huart, &ph->receive_byte, 1);
     if (ret != HAL_OK) {
+        if (ret == HAL_BUSY) {
+            return;
+        }
         printf("[UART] arm %s failed, ret=%d state=%lu err=0x%08lX\r\n",
                name,
                (int)ret,
@@ -655,15 +694,15 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *UartHandle) {
         if (byte == 0xFF) {
             // VOFA 二进制协议（以 0xFF 开头）
             uart_RX_decode(&huart1, &vofa_handler);
+            return; // uart_RX_decode() 内部已经重新打开 USART1 接收
         } else if (byte == 0xAA) {
             // DOG 二进制指令包解析
             USART1_DogParser(byte);
-            HAL_UART_Receive_IT(&huart1, &vofa_handler.receive_byte, 1);
         } else {
-            // 非协议起始字节，忽略并继续接收
-            printf("[USART1] Ignored byte 0x%02X (not VOFA/DOG start)\r\n", byte);
-            HAL_UART_Receive_IT(&huart1, &vofa_handler.receive_byte, 1);
+            // 普通 ASCII 文本命令：help/self/grab/put/vision 等
+            USART1_TextParser(byte);
         }
+        uart_rearm_rx(&huart1, &vofa_handler, "USART1");
     }
     else if (UartHandle->Instance == USART2) {
         uint8_t byte = vision_handler.receive_byte;
@@ -671,12 +710,12 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *UartHandle) {
         USART2_RxParser(byte);
 
         // 重新使能串口中断接收
-        HAL_UART_Receive_IT(&huart2, &vision_handler.receive_byte, 1);
+        uart_rearm_rx(&huart2, &vision_handler, "USART2");
     }
     else if (UartHandle->Instance == UART4) {
         uint8_t byte = dog_handler.receive_byte;
         USART4_RxParser(byte);
-        HAL_UART_Receive_IT(&huart4, &dog_handler.receive_byte, 1);
+        uart_rearm_rx(&huart4, &dog_handler, "USART4");
     }
 }
 
