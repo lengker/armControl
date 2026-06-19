@@ -43,6 +43,11 @@ SystemContext_t g_system = {
     },
     .mission = {
         .box = {0, 0, 0},
+        /* 放置点默认值。
+         * 实际比赛时，X/Y 后续可以由小电脑更新；
+         * 如果小电脑没有给放置点 X/Y，就使用 config.h 里的 PLACE_POINT_X/Y_MM。
+         * Z 默认按第一层高度 PLACE_POINT_Z_MM，也就是 PLACE_LAYER1_Z_MM。
+         */
         .place = {PLACE_POINT_X_MM, PLACE_POINT_Y_MM, PLACE_POINT_Z_MM}
     },
     .status = {
@@ -268,7 +273,8 @@ static void parse_text_command(char* cmd) {
      * 使用方法：
      *   1) 先发送：self 1   -> 开启自发自收测试模式
      *   2) 再发送：grab     -> 写入“最新相机箱子坐标”，并模拟 START_GRAB
-     *   3) 再发送：put      -> 写入预设放置坐标，并模拟 RELEASE
+     *   3) 再发送：put 1    -> 写入默认 X/Y + 第一层 Z，并模拟 RELEASE
+     *      或发送：put 2    -> 写入默认 X/Y + 第二层 Z，并模拟 RELEASE
      *   4) 如需重抓：retry  -> 复用“最新相机箱子坐标”，并模拟 START_GRAB
      *   5) 发送：self 0     -> 关闭该测试模式
      *
@@ -338,11 +344,40 @@ static void parse_text_command(char* cmd) {
             return;
         }
 
+        char* layer_str = strtok(NULL, " \r\n");
+        uint8_t place_layer = 1;
+        float place_z = SELF_TEST_PLACE_LAYER1_Z_MM;
+
+        /* 自发自收放置层数选择：
+         *   put 1：放第一层，Z 使用 SELF_TEST_PLACE_LAYER1_Z_MM；
+         *   put 2：放第二层，Z 使用 SELF_TEST_PLACE_LAYER2_Z_MM；
+         *   put  ：不带参数时默认按第一层处理，方便临时手动测试。
+         *
+         * 当前自测模式下，放置点 X/Y 使用 config.h 中的 SELF_TEST_PLACE_X/Y_MM。
+         * 以后如果小电脑协议里带了放置点 X/Y，可以在正式指令解析处更新 g_system.mission.place.x/y；
+         * 没收到小电脑 X/Y 时，就继续使用这里的默认 X/Y。
+         */
+        if (layer_str) {
+            if (strcmp(layer_str, "1") == 0) {
+                place_layer = 1;
+                place_z = SELF_TEST_PLACE_LAYER1_Z_MM;
+            } else if (strcmp(layer_str, "2") == 0) {
+                place_layer = 2;
+                place_z = SELF_TEST_PLACE_LAYER2_Z_MM;
+            } else {
+                printf("[CMD] Usage: put <1|2>\r\n");
+                printf("[CMD]   put 1 -> place layer 1, z=%.1fmm\r\n", SELF_TEST_PLACE_LAYER1_Z_MM);
+                printf("[CMD]   put 2 -> place layer 2, z=%.1fmm\r\n", SELF_TEST_PLACE_LAYER2_Z_MM);
+                return;
+            }
+        }
+
         SelfLoopback_LoadPlaceCoordinate(SELF_TEST_PLACE_X_MM,
                                          SELF_TEST_PLACE_Y_MM,
-                                         SELF_TEST_PLACE_Z_MM);
+                                         place_z);
         g_pending_dog_cmd_id = 0x02;
-        printf("[CMD] Self put: place=(%.1f, %.1f, %.1f), pending RELEASE\r\n",
+        printf("[CMD] Self put layer %u: place=(%.1f, %.1f, %.1f), pending RELEASE\r\n",
+               place_layer,
                g_system.mission.place.x,
                g_system.mission.place.y,
                g_system.mission.place.z);
@@ -361,7 +396,7 @@ static void parse_text_command(char* cmd) {
         printf("pump <on|off>           - Control pump\r\n");
         printf("self <1|0>              - Enable/disable UART1 self-loopback test mode\r\n");
         printf("grab                    - Self mode: use latest camera box coordinate and start grab\r\n");
-        printf("put                     - Self mode: use preset place coordinate and release\r\n");
+        printf("put <1|2>               - Self mode: place to layer 1 or layer 2 and release\r\n");
         printf("retry                   - Self mode: reuse latest camera box coordinate and start grab\r\n");
         printf("reset                   - Software reset\r\n");
         printf("vision <x> <y> <z>      - Simulate vision coordinates (cm)\r\n");

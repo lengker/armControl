@@ -37,10 +37,24 @@
 /* ========== 调试打印参数 ========== */
 #define DEBUG_MOTION_PRINT_INTERVAL_MS  500  // 运动过程中打印间隔（毫秒）
 
-/* ========== 放置点坐标 ========== */
+/* ========== 放置点坐标 ==========
+ * 实际比赛时：
+ *   - 放置点 X/Y 优先由小电脑发送；
+ *   - 如果小电脑暂时没有发送 X/Y，就使用下面这组默认 X/Y。
+ *
+ * 放置高度 Z 分两层：
+ *   - PLACE_LAYER1_Z_MM：放第一层时的 Z；
+ *   - PLACE_LAYER2_Z_MM：放第二层时的 Z。
+ *
+ * 这几个值都是机械臂坐标系下的 mm，现场调试时直接改这里即可。
+ */
 #define PLACE_POINT_X_MM            0.0f
 #define PLACE_POINT_Y_MM            -400.0f
-#define PLACE_POINT_Z_MM            -100.0f
+#define PLACE_LAYER1_Z_MM           -100.0f
+#define PLACE_LAYER2_Z_MM           140.0f
+
+/* 兼容旧代码：没有明确指定层数时，默认按第一层放置。 */
+#define PLACE_POINT_Z_MM            PLACE_LAYER1_Z_MM
 
 /* ========== 运动控制参数 ========== */
 #define FOLLOW_MODE_UPDATE_MS       200     // 跟随模式更新周期
@@ -60,6 +74,7 @@
 #define SELF_TEST_RETRY_BOX_Z_MM    -214.2f
 #define SELF_TEST_PLACE_X_MM        PLACE_POINT_X_MM
 #define SELF_TEST_PLACE_Y_MM        PLACE_POINT_Y_MM
-#define SELF_TEST_PLACE_Z_MM        PLACE_POINT_Z_MM
+#define SELF_TEST_PLACE_LAYER1_Z_MM PLACE_LAYER1_Z_MM
+#define SELF_TEST_PLACE_LAYER2_Z_MM PLACE_LAYER2_Z_MM
 
 #endif // CONFIG_H
