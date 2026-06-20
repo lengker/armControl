@@ -246,6 +246,7 @@ void StateMachine_Reset(bool clear_retry) {
     g_system.sm.current_state = STATE_IDLE;
     g_system.sm.state_enter_time = osKernelGetTickCount();
     g_system.sm.timeout_flag = false;
+    g_system.mission.grab_waiting_next_vision = false;
     g_system.mission.place_release_requested = false;
 
     if (clear_retry) {

@@ -51,6 +51,7 @@ SystemContext_t g_system = {
         .place = {PLACE_POINT_X_MM, PLACE_POINT_Y_MM, PLACE_POINT_Z_MM},
         .place_layer = 1,
         .pick_ik_retry_count = 0,
+        .grab_waiting_next_vision = false,
         .place_release_requested = false
     },
     .status = {
@@ -101,25 +102,6 @@ static void SelfLoopback_UpdateLatestBoxCoordinate(float x, float y, float z) {
     g_self_loopback_box_z = z;
 }
 
-/* 自发自收：写入一组“假想相机已经识别到的箱子坐标”。
- * 后续 grab/retry 会再置 g_pending_dog_cmd_id=0x01，
- * 让原有 MyUART_HandlePendingDogCmds() 按真实 START_GRAB 流程继续执行。
- */
-static void SelfLoopback_LoadBoxCoordinate(float x, float y, float z) {
-    g_system.camera.raw.x = 0.0f;
-    g_system.camera.raw.y = 0.0f;
-    g_system.camera.raw.z = 0.0f;
-    g_system.camera.converted.x = x;
-    g_system.camera.converted.y = y;
-    g_system.camera.converted.z = z;
-    g_system.camera.timestamp = osKernelGetTickCount();
-    g_system.camera.valid = true;
-
-    g_system.mission.box.x = x;
-    g_system.mission.box.y = y;
-    g_system.mission.box.z = z;
-}
-
 /* 自发自收：写入预设放置坐标。
  * 后续 put 会置 g_pending_dog_cmd_id=0x02，
  * 让原有状态机按真实 RELEASE 指令继续执行。
@@ -157,21 +139,16 @@ void MyUART_HandlePendingDogCmds(void) {
 
     switch (cmd) {
         case 0x01:
-            printf("\r\n[USART-RX] Process pending [01] -> MOVE_TO_BOX\r\n");
+            printf("\r\n[USART-RX] Process pending [01] -> ARM_GRAB_ON_NEXT_VISION\r\n");
             if (g_system.sm.current_state == STATE_IDLE) {
-                if (g_system.camera.valid) {
-                    g_system.mission.box.x = g_system.camera.converted.x;
-                    g_system.mission.box.y = g_system.camera.converted.y;
-                    g_system.mission.box.z = g_system.camera.converted.z;
-                    g_system.mission.pick_ik_retry_count = 0;
-                    printf("[USART-RX] Box coordinate accepted: (%.1f, %.1f, %.1f)\r\n",
-                           g_system.mission.box.x,
-                           g_system.mission.box.y,
-                           g_system.mission.box.z);
-                    StateMachine_Transition(STATE_MOVE_TO_BOX1);
-                } else {
-                    printf("[USART-RX] 警告：尚未收到有效视觉坐标，拒绝抓取！\r\n");
-                }
+                /* 自动流程关键逻辑：
+                 * 收到抓取指令后，不再立即使用“之前缓存的相机坐标”开始抓。
+                 * 狗移动到箱子附近期间，之前的坐标可能已经过时；因此这里只置位等待标志。
+                 * 下一帧视觉坐标到达 Vision_Callback() 时，才把那一帧写入 mission.box 并进入 MOVE_TO_BOX。
+                 */
+                g_system.mission.grab_waiting_next_vision = true;
+                g_system.mission.pick_ik_retry_count = 0;
+                printf("[USART-RX] START_GRAB accepted. Waiting for next vision frame before moving.\r\n");
             } else {
                 printf("[USART-RX] 警告：机械臂正忙，忽略指令。当前状态=%s\r\n",
                        StateMachine_GetStateName(g_system.sm.current_state));
@@ -361,14 +338,11 @@ static void parse_text_command(char* cmd) {
             return;
         }
 
-        SelfLoopback_LoadBoxCoordinate(g_self_loopback_box_x,
-                                       g_self_loopback_box_y,
-                                       g_self_loopback_box_z);
         g_pending_dog_cmd_id = 0x01;
-        printf("[CMD] Self grab: box=(%.1f, %.1f, %.1f), pending START_GRAB\r\n",
-               g_system.mission.box.x,
-               g_system.mission.box.y,
-               g_system.mission.box.z);
+        printf("[CMD] Self grab: pending START_GRAB. Cached box=(%.1f, %.1f, %.1f), waiting for next vision frame\r\n",
+               g_self_loopback_box_x,
+               g_self_loopback_box_y,
+               g_self_loopback_box_z);
     }
     else if (strcmp(token, "retry") == 0) {
         if (!g_self_loopback_enabled) {
@@ -376,14 +350,11 @@ static void parse_text_command(char* cmd) {
             return;
         }
 
-        SelfLoopback_LoadBoxCoordinate(g_self_loopback_box_x,
-                                       g_self_loopback_box_y,
-                                       g_self_loopback_box_z);
         g_pending_dog_cmd_id = 0x01;
-        printf("[CMD] Self retry: box=(%.1f, %.1f, %.1f), pending START_GRAB\r\n",
-               g_system.mission.box.x,
-               g_system.mission.box.y,
-               g_system.mission.box.z);
+        printf("[CMD] Self retry: pending START_GRAB. Cached box=(%.1f, %.1f, %.1f), waiting for next vision frame\r\n",
+               g_self_loopback_box_x,
+               g_self_loopback_box_y,
+               g_self_loopback_box_z);
     }
     else if (strcmp(token, "put") == 0) {
         if (!g_self_loopback_enabled) {
@@ -447,9 +418,9 @@ static void parse_text_command(char* cmd) {
         printf("mode <auto|test|follow> - Switch work mode\r\n");
         printf("pump <on|off>           - Control pump\r\n");
         printf("self <1|0>              - Enable/disable UART1 self-loopback test mode\r\n");
-        printf("grab                    - Self mode: use latest camera box coordinate and start grab\r\n");
+        printf("grab                    - Self mode: arm grab; next vision frame starts moving\r\n");
         printf("put <1|2>               - Self mode: place to layer 1 or layer 2 and release\r\n");
-        printf("retry                   - Self mode: reuse latest camera box coordinate and start grab\r\n");
+        printf("retry                   - Self mode: re-arm grab; next vision frame starts moving\r\n");
         printf("reset                   - Software reset\r\n");
         printf("vision <x> <y> <z>      - Simulate vision coordinates (cm)\r\n");
         printf("                         Example: vision 0.1 2.9 22.0\r\n");
@@ -886,12 +857,20 @@ void Simulate_VisionCoordinates(float cam_x, float cam_y, float cam_z) {
             LOG_D(TAG, "Follow mode: target updated (simulated)");
             
         } else if (g_system.work_mode == WORK_MODE_AUTO) {
-            // 自动模式：保存箱子坐标，不自动触发抓取流程
+            // 自动模式：平时只缓存坐标；收到抓取指令后，必须等“下一帧”视觉坐标才启动抓取
             g_system.mission.box.x = arm_x;
             g_system.mission.box.y = arm_y;
             g_system.mission.box.z = arm_z;
             g_system.camera.valid = true;
-            LOG_I(TAG, "Auto mode: Box coordinate cached. Waiting for '$DOG,START_GRAB'...");
+
+            if (g_system.mission.grab_waiting_next_vision) {
+                g_system.mission.grab_waiting_next_vision = false;
+                g_system.mission.pick_ik_retry_count = 0;
+                LOG_I(TAG, "Auto mode: next vision after START_GRAB accepted. Moving to box...");
+                StateMachine_Transition(STATE_MOVE_TO_BOX1);
+            } else {
+                LOG_I(TAG, "Auto mode: Box coordinate cached. Waiting for START_GRAB, then next vision frame...");
+            }
         }
     } else {
         LOG_D(TAG, "Simulated vision data received but system busy (state=%s)", 
@@ -964,13 +943,21 @@ void Vision_Callback(uint8_t* buf) {
             LOG_D(TAG, "Follow mode: target updated");
             
         } else if (g_system.work_mode == WORK_MODE_AUTO) {
-            // 自动模式：保存箱子坐标，不自动触发抓取流程
+            // 自动模式：平时只缓存坐标；收到抓取指令后，必须等“下一帧”视觉坐标才启动抓取
             g_system.mission.box.x = arm_x;
             g_system.mission.box.y = arm_y;
             g_system.mission.box.z = arm_z;
             
             g_system.camera.valid = true;
-            LOG_I(TAG, "Auto mode: Box coordinate cached. Waiting for '$DOG,START_GRAB'...");
+
+            if (g_system.mission.grab_waiting_next_vision) {
+                g_system.mission.grab_waiting_next_vision = false;
+                g_system.mission.pick_ik_retry_count = 0;
+                LOG_I(TAG, "Auto mode: next vision after START_GRAB accepted. Moving to box...");
+                StateMachine_Transition(STATE_MOVE_TO_BOX1);
+            } else {
+                LOG_I(TAG, "Auto mode: Box coordinate cached. Waiting for START_GRAB, then next vision frame...");
+            }
         }
     } else {
         LOG_D(TAG, "Vision data received but system busy (state=%s)", 
