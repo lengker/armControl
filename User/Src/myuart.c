@@ -17,7 +17,6 @@
 // 引用外部串口句柄
 extern UART_HandleTypeDef huart1;
 extern UART_HandleTypeDef huart2;
-extern UART_HandleTypeDef huart4;
 
 /* ========== 全局系统上下文 ========== */
 SystemContext_t g_system = {
@@ -64,14 +63,13 @@ SystemContext_t g_system = {
 /* ========== 缓冲区定义 ========== */
 uint8_t vofa_buf[10];
 uint8_t vision_buf[25];
-uint8_t dog_buf[8];
 static char usart1_text_buf[64];
 static uint8_t usart1_text_index = 0;
+static uint8_t usart1_binary_discard_count = 0;
 
 /* ========== 协议处理器实例 ========== */
 ProtocolHandler vofa_handler;
 ProtocolHandler vision_handler;
-ProtocolHandler dog_handler;
 
 /* Pending command set by ISR, processed later in task context */
 volatile uint8_t g_pending_dog_cmd_id = 0;
@@ -547,60 +545,6 @@ void USART2_RxParser(uint8_t byte) {
     }
 }
 
-static void parse_binary_dog_frame(uint8_t byte, const char* tag) {
-    static uint8_t rx[6];
-    static uint8_t st = 0; // 0: wait 0xAA, 1: wait 0x99, 2: collect payload
-    static uint8_t idx = 0;
-
-    if (st == 0) {
-        if (byte == 0xAA) {
-            rx[0] = byte;
-            idx = 1;
-            st = 1;
-        }
-    } else if (st == 1) {
-        rx[idx++] = byte; // expected 0x99
-        if (byte == 0x99) {
-            st = 2;
-        } else if (byte == 0xAA) {
-            // possible repeated 0xAA
-            idx = 1;
-            st = 1;
-        } else {
-            st = 0; idx = 0;
-        }
-    } else if (st == 2) {
-        rx[idx++] = byte;
-        if (idx == 6) {
-            // verify tail
-            if (rx[5] == 0x0D) {
-                uint8_t cs = 0;
-                for (int i = 0; i < 4; ++i) cs += rx[i];
-                if (cs == rx[4]) {
-                    // valid command
-                    printf("[%s] DOG binary command accepted: id=0x%02X param=0x%02X\r\n", tag, rx[2], rx[3]);
-                    DogCmd_Callback(rx);
-                } else {
-                    printf("[%s] 警告：校验失败，丢弃数据包！\r\n", tag);
-                }
-            } else {
-                printf("[%s] 警告：帧尾错误，丢弃数据包！\r\n", tag);
-            }
-            st = 0; idx = 0;
-        }
-    }
-}
-
-/* 新增：USART4 仅处理 6 字节二进制指令 (AA 99 .. 0D) */
-void USART4_RxParser(uint8_t byte) {
-    parse_binary_dog_frame(byte, "USART4-RX");
-}
-
-/* 新增：USART1 也能处理 DOG 二进制指令，用于在 VOFA 端口上自发自收测试 */
-void USART1_DogParser(uint8_t byte) {
-    parse_binary_dog_frame(byte, "USART1-RX");
-}
-
 /* USART1 文本命令解析入口。
  * VOFA 底部输入栏发送的 help/self/grab/put/vision 等都是 ASCII 文本，
  * 这些字节不会以 0xFF 或 0xAA 开头，因此不能走 VOFA/DOG 二进制帧解析。
@@ -661,14 +605,24 @@ static void uart_rearm_rx(UART_HandleTypeDef *huart, ProtocolHandler *ph, const 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *UartHandle) {
     if (UartHandle->Instance == USART1) {
         uint8_t byte = vofa_handler.receive_byte;
+
+        if (usart1_binary_discard_count > 0) {
+            usart1_binary_discard_count--;
+            uart_rearm_rx(&huart1, &vofa_handler, "USART1");
+            return;
+        }
         
         if (byte == 0xFF) {
             // VOFA 二进制协议（以 0xFF 开头）
             uart_RX_decode(&huart1, &vofa_handler);
             return; // uart_RX_decode() 内部已经重新打开 USART1 接收
         } else if (byte == 0xAA) {
-            // DOG 二进制指令包解析
-            USART1_DogParser(byte);
+            /* 正式自动流程的 AA99 动作指令只允许从 USART2 进入。
+             * USART1 保留给 VOFA 文本自测；如果这里收到 0xAA，说明有人误把
+             * 二进制动作包发到了调试口，直接丢弃，避免双串口都能触发动作。
+             */
+            usart1_binary_discard_count = 5;
+            printf("[USART1] Ignore binary start 0xAA. Formal auto command input is USART2 only.\r\n");
         } else {
             // 普通 ASCII 文本命令：help/self/grab/put/vision 等
             USART1_TextParser(byte);
@@ -682,11 +636,6 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *UartHandle) {
 
         // 重新使能串口中断接收
         uart_rearm_rx(&huart2, &vision_handler, "USART2");
-    }
-    else if (UartHandle->Instance == UART4) {
-        uint8_t byte = dog_handler.receive_byte;
-        USART4_RxParser(byte);
-        uart_rearm_rx(&huart4, &dog_handler, "USART4");
     }
 }
 
@@ -830,7 +779,7 @@ void Simulate_VisionCoordinates(float cam_x, float cam_y, float cam_z) {
     g_system.camera.converted.z = arm_z;
 
     /* 自发自收模式的箱子坐标也跟随这次模拟相机结果。
-     * 调试时可以先在 VOFA 发送 vision x y z 更新目标，再发送 grab/retry 触发抓取流程。
+     * 自动流程现在要求：先发送 grab/retry 只武装抓取，再收到下一帧 vision 才真正开始移动。
      * 如果从未收到过模拟或真实相机坐标，则仍使用 config.h 里的 SELF_TEST_BOX_* 初始值。
      */
     SelfLoopback_UpdateLatestBoxCoordinate(arm_x, arm_y, arm_z);
@@ -995,17 +944,11 @@ void My_UART_Init(void) {
     vision_handler.header_found = false;
     uart_rearm_rx(&huart2, &vision_handler, "USART2");
 
-    // USART4: Dog commands (6字节二进制, AA 99 .. 0D)
-    dog_handler.buffer = dog_buf;
-    dog_handler.package_length = 6;
-    dog_handler.header = 0x99; // not used by parser but set for completeness
-    dog_handler.header_length = 2;
-    dog_handler.tail_flag = true;
-    dog_handler.tail = 0x0D;
-    dog_handler.callback = NULL;
-    dog_handler.buffer_index = 0;
-    dog_handler.header_found = false;
-    uart_rearm_rx(&huart4, &dog_handler, "USART4");
+    /* UART4 硬件可以继续由 CubeMX 初始化，但本工程不再从 UART4 接收狗端动作指令。
+     * 正式自动流程的外部输入统一走 USART2：
+     *   AA55 = 视觉坐标
+     *   AA99 = 抓取/放置/复位动作指令
+     */
     
     LOG_I(TAG, "UART protocols initialized");
 }

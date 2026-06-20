@@ -41,6 +41,24 @@
 #define MOTION_LIFT_DURATION_S      2.0f   // 抬升的时间（秒）
 #define MOTION_PLACE_DURATION_S     3.0f   // 移动到放置点的时间（秒）
 
+/* ========== 抓取后携带悬空点 ==========
+ * 用途：
+ *   箱子抓起来以后，不再回到机械臂正前方原点方向，而是移动到机械臂一侧悬空等待狗移动。
+ *   这样狗带着机械臂/箱子运动时，箱子不会挡在正前方。
+ *
+ * 坐标说明：
+ *   - 下面三个值都是机械臂坐标系下的 mm。
+ *   - CARRY_HOVER_X_MM / CARRY_HOVER_Y_MM 决定悬空点在机械臂哪一侧。
+ *   - CARRY_HOVER_Z_MM 是悬空等待高度，现场如果箱子离地太低或太高，优先调这个值。
+ *
+ * 默认值说明：
+ *   当前默认放在 Y 负方向一侧。若实际机械结构中这一侧不合适，现场直接改 X/Y。
+ */
+#define CARRY_HOVER_X_MM            0.0f
+#define CARRY_HOVER_Y_MM            -350.0f
+#define CARRY_HOVER_Z_MM            240.0f
+#define CARRY_HOVER_DURATION_S      2.0f
+
 /* ========== 调试打印参数 ========== */
 #define DEBUG_MOTION_PRINT_INTERVAL_MS  500  // 运动过程中打印间隔（毫秒）
 
