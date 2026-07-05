@@ -194,9 +194,11 @@ void MyUART_HandlePendingDogCmds(void) {
     }
 }
 
-/* ========== UART2 发送缓冲区与状态 ========== */
-static uint8_t uart2_tx_buf[128];
-static volatile bool uart2_tx_busy = false;
+/* ========== UART4 状态回传缓冲区与状态 ========== */
+static uint8_t uart4_tx_buf[128];
+static volatile bool uart4_tx_busy = false;
+static volatile uint8_t uart4_last_tx_cmd = 0;
+static volatile uint8_t uart4_last_tx_checksum = 0;
 
 /* ========== 内部辅助函数：大端转float ========== */
 static float bytes_to_float_big_endian(uint8_t* b) {
@@ -509,9 +511,11 @@ void USART2_RxParser(uint8_t byte) {
             payload_len = 19;
             state = 2;
         } else if (byte == 0x99) {
+            printf("[USART2-RX] Ignore AA99 command frame header. Commands must use UART4.\r\n");
+            state = 0;
+            index = 0;
+            payload_len = 0;
             is_coord_frame = 0;
-            payload_len = 6;
-            state = 2;
         } else if (byte == 0xAA) {
             index = 1;
             state = 1;
@@ -531,7 +535,7 @@ void USART2_RxParser(uint8_t byte) {
                         checksum += rx_buf[i];
                     }
                     if (checksum == rx_buf[4]) {
-                        DogCmd_Callback(rx_buf); // 指令包处理
+                        printf("[USART2-RX] Ignore command frame. Commands must use UART4.\r\n");
                     } else {
                         printf("[USART2-RX] 警告：校验失败，丢弃数据包！\r\n");
                     }
@@ -597,10 +601,6 @@ void USART4_RxParser(uint8_t byte) {
 }
 
 /* 新增：USART1 也能处理 DOG 二进制指令，用于在 VOFA 端口上自发自收测试 */
-void USART1_DogParser(uint8_t byte) {
-    parse_binary_dog_frame(byte, "USART1-RX");
-}
-
 /* USART1 文本命令解析入口。
  * VOFA 底部输入栏发送的 help/self/grab/put/vision 等都是 ASCII 文本，
  * 这些字节不会以 0xFF 或 0xAA 开头，因此不能走 VOFA/DOG 二进制帧解析。
@@ -668,7 +668,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *UartHandle) {
             return; // uart_RX_decode() 内部已经重新打开 USART1 接收
         } else if (byte == 0xAA) {
             // DOG 二进制指令包解析
-            USART1_DogParser(byte);
+            printf("[USART1] Ignore binary start 0xAA. Action commands must use UART4.\r\n");
         } else {
             // 普通 ASCII 文本命令：help/self/grab/put/vision 等
             USART1_TextParser(byte);
@@ -730,6 +730,19 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *UartHandle) {
         
         // 重新启动接收
         uart_rearm_rx(&huart2, &vision_handler, "USART2");
+    } else if (UartHandle->Instance == UART4) {
+        printf("[UART4] error=0x%08lX state=%lu\r\n",
+               (unsigned long)UartHandle->ErrorCode,
+               (unsigned long)UartHandle->RxState);
+
+        __HAL_UART_CLEAR_OREFLAG(UartHandle);
+        __HAL_UART_CLEAR_NEFLAG(UartHandle);
+        __HAL_UART_CLEAR_FEFLAG(UartHandle);
+        __HAL_UART_CLEAR_PEFLAG(UartHandle);
+
+        dog_handler.buffer_index = 0;
+        dog_handler.header_found = false;
+        uart_rearm_rx(&huart4, &dog_handler, "UART4");
     }
 }
 
@@ -1011,85 +1024,96 @@ void My_UART_Init(void) {
 }
 
 /**
- * @brief 通过 USART2 发送机械臂状态消息
+ * @brief 通过 UART4 发送机械臂状态消息
  * @param[in] status 状态类型
  * @param[in] detail 额外描述字符串，可以为空
  */
-static void UART2_Send_Binary_Command(uint8_t cmd_id) {
-    if (uart2_tx_busy || HAL_UART_GetState(&huart2) != HAL_UART_STATE_READY) {
-        LOG_W(TAG, "UART2 TX busy, skip report");
+static void UART4_Send_Binary_Command(uint8_t cmd_id) {
+    /* UART4 是小电脑动作指令和状态回传串口：
+     *   - RX 会一直挂着中断接收，所以 HAL_UART_GetState(&huart4) 可能是 BUSY_RX；
+     *   - BUSY_RX 不代表 TX 不能发。
+     * 因此这里只检查 TX 方向状态，不因为 RX 正在监听就跳过状态回传。
+     */
+    if (uart4_tx_busy || huart4.gState != HAL_UART_STATE_READY) {
+        printf("\r\n[UART4-TX] skip report cmd=0x%02X uart4_tx_busy=%d gState=%lu RxState=%lu\r\n",
+               cmd_id,
+               uart4_tx_busy,
+               (unsigned long)huart4.gState,
+               (unsigned long)huart4.RxState);
         return;
     }
 
-    uart2_tx_buf[0] = 0xAA;
-    uart2_tx_buf[1] = 0x99;
-    uart2_tx_buf[2] = cmd_id;
-    uart2_tx_buf[3] = 0x00;
+    uart4_tx_buf[0] = 0xAA;
+    uart4_tx_buf[1] = 0x99;
+    uart4_tx_buf[2] = cmd_id;
+    uart4_tx_buf[3] = 0x00;
 
     uint8_t checksum = 0;
     for (int i = 0; i < 4; i++) {
-        checksum += uart2_tx_buf[i];
+        checksum += uart4_tx_buf[i];
     }
-    uart2_tx_buf[4] = checksum;
-    uart2_tx_buf[5] = 0x0D;
+    uart4_tx_buf[4] = checksum;
+    uart4_tx_buf[5] = 0x0D;
 
     switch (cmd_id) {
         case 0x03:
-            printf("\r\n[USART2-TX] >> 发送 [03]：【已经抓稳，狗可以移动了】\r\n");
+            printf("\r\n[UART4-TX] >> 发送 [03]：【已经抓稳，狗可以移动了】\r\n");
             break;
         case 0x04:
-            printf("\r\n[USART2-TX] >> 发送 [04]：【已经放下，狗可以移动了】\r\n");
+            printf("\r\n[UART4-TX] >> 发送 [04]：【已经放下，狗可以移动了】\r\n");
             break;
         case 0x06:
-            printf("\r\n[USART2-TX] >> 发送 [06]：【超出限制，无法抓取】\r\n");
+            printf("\r\n[UART4-TX] >> 发送 [06]：【超出限制，无法抓取】\r\n");
             break;
         default:
-            printf("\r\n[USART2-TX] >> 发送 [0x%02X]：未知指令\r\n", cmd_id);
+            printf("\r\n[UART4-TX] >> 发送 [0x%02X]：未知指令\r\n", cmd_id);
             break;
     }
 
-    uart2_tx_busy = true;
-    HAL_StatusTypeDef ret = HAL_UART_Transmit_DMA(&huart2, uart2_tx_buf, 6);
+    uart4_last_tx_cmd = cmd_id;
+    uart4_last_tx_checksum = uart4_tx_buf[4];
+    HAL_StatusTypeDef ret = HAL_UART_Transmit(&huart4, uart4_tx_buf, 6, 20);
     if (ret != HAL_OK) {
-        uart2_tx_busy = false;
-        LOG_W(TAG, "UART2 DMA send failed ret=%d", (int)ret);
+        printf("[UART4-TX] send failed cmd=0x%02X ret=%d gState=%lu RxState=%lu\r\n",
+               cmd_id,
+               (int)ret,
+               (unsigned long)huart4.gState,
+               (unsigned long)huart4.RxState);
+    } else {
+        printf("[UART4-TX] send complete frame=AA 99 %02X 00 %02X 0D\r\n",
+               uart4_last_tx_cmd,
+               uart4_last_tx_checksum);
     }
 }
 
-void UART2_ReportStatus(ArmReportStatus_t status, const char *detail) {
+void UART4_ReportStatus(ArmReportStatus_t status, const char *detail) {
     (void)detail;
     switch (status) {
         case ARM_REPORT_GRASPED:
-            UART2_Send_Binary_Command(0x03);
+            UART4_Send_Binary_Command(0x03);
             break;
         case ARM_REPORT_PLACED:
-            UART2_Send_Binary_Command(0x04);
+            UART4_Send_Binary_Command(0x04);
             break;
         case ARM_REPORT_OUT_OF_LIMIT:
-            UART2_Send_Binary_Command(0x06);
+            UART4_Send_Binary_Command(0x06);
             break;
         default:
-            LOG_W(TAG, "UART2_ReportStatus: unsupported status %02X", (uint8_t)status);
+            LOG_W(TAG, "UART4_ReportStatus: unsupported status %02X", (uint8_t)status);
             break;
     }
 }
 
-void UART2_Report_OutOfLimit(void) {
-    UART2_Send_Binary_Command(0x06);
+void UART4_Report_OutOfLimit(void) {
+    UART4_Send_Binary_Command(0x06);
 }
 
-void UART2_Report_Grasped(void) {
-    UART2_Send_Binary_Command(0x03);
+void UART4_Report_Grasped(void) {
+    UART4_Send_Binary_Command(0x03);
 }
 
-void UART2_Report_Placed(void) {
-    UART2_Send_Binary_Command(0x04);
-}
-
-void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
-    if (huart != NULL && huart->Instance == USART2) {
-        uart2_tx_busy = false;
-    }
+void UART4_Report_Placed(void) {
+    UART4_Send_Binary_Command(0x04);
 }
 
 /* =========================================================

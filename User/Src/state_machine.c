@@ -534,12 +534,20 @@ void State_GrabBox(void) {
 
         case 5: // 第三段抬升
             printf("\n→ 抬升到安全高度\r\n");
-            ret = Motion_MoveToXYZ_RuckigSmooth(grab_x, grab_y + 30.0f, PICK_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, MOTION_LIFT_DURATION_S);
+            printf("[CarryHover] target=(%.1f, %.1f, %.1f)\r\n",
+                   grab_x,
+                   grab_y + CARRY_HOVER_Y_OFFSET_MM,
+                   CARRY_HOVER_Z_MM);
+            ret = Motion_MoveToXYZ_RuckigSmooth(grab_x,
+                                                grab_y + CARRY_HOVER_Y_OFFSET_MM,
+                                                CARRY_HOVER_Z_MM,
+                                                PICK_PITCH_DEG,
+                                                MOTION_LIFT_DURATION_S);
             if (ret == 0) {
                 printf("✓ 箱子已抬升到安全高度\r\n");
-                UART2_Report_Grasped(); // 汇报已经抓到，狗可以走了
+                UART4_Report_Grasped(); // 汇报已经抓到，狗可以走了
                 step = 0;
-                StateMachine_Transition(STATE_LIFT_BOX1);
+                StateMachine_Transition(STATE_MOVE_TO_PLACE);
             } else {
                 if (TryPullBackBoxForIkRetry(step, ret)) {
                     Pump_Off();
@@ -558,7 +566,7 @@ void State_GrabBox(void) {
 
 ERROR_HANDLER:
     printf("[错误] 阶段2失败, ret=%d\r\n", ret);
-    UART2_Report_OutOfLimit(); // 汇报当前接受到的坐标无法抓取
+    UART4_Report_OutOfLimit(); // 汇报当前接受到的坐标无法抓取
     step = 0;
     Pump_Off();
     StateMachine_Reset(false);
@@ -620,7 +628,7 @@ void State_LiftBox(void) {
                 StateMachine_Transition(STATE_MOVE_TO_PLACE);
             } else {
                 printf("[错误] 回零失败\r\n");
-                UART2_Report_OutOfLimit();
+                UART4_Report_OutOfLimit();
                 step = 0;
                 StateMachine_Reset(false);
             }
@@ -775,7 +783,7 @@ void State_MoveToPlace(void) {
 
     ERROR_HANDLER:
         printf("[错误] 阶段4失败, ret=%d\r\n", ret);
-        UART2_Report_OutOfLimit();
+        UART4_Report_OutOfLimit();
     step = 0;
     Pump_Off();
     StateMachine_Reset(false);
@@ -833,7 +841,7 @@ void State_ReleaseBox(void) {
         case 2: // 非阻塞等待气压泄放，物体落地
             if (osKernelGetTickCount() - timer >= PUMP_OFF_DELAY_MS) {
                 printf("✓ 物体已释放\r\n");
-                UART2_Report_Placed();
+                UART4_Report_Placed();
 
                 step++;
                 run_next = true; // 【瞬间接续】物体一落稳，手臂立刻抬起撤退！
@@ -858,7 +866,7 @@ void State_ReleaseBox(void) {
 
 ERROR_HANDLER:
     printf("[错误] 阶段5失败\r\n");
-    UART2_Report_OutOfLimit();
+    UART4_Report_OutOfLimit();
     step = 0;
     Pump_Off();
     StateMachine_Reset(false);

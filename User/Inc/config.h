@@ -11,6 +11,19 @@
 #define PICK_SAFE_LIFT_HEIGHT_MM    250.0f   // 抓取后抬升到的绝对高度（安全高度）
 #define PICK_PITCH_DEG              -90.0f   // 抓取时俯仰角（垂直向下）
 
+/* 抓取成功后的悬空等待位置参数。
+ * 设计意图：
+ *   箱子吸起来以后，不再回到机械臂正前方，而是停在“刚刚抓箱子的那一侧”。
+ *   这样狗移动到放置区时，箱子保持在抓取侧悬空等待。
+ *
+ * 实现方式：
+ *   X 沿用本次抓取点 X；
+ *   Y 使用本次抓取点 Y + CARRY_HOVER_Y_OFFSET_MM；
+ *   Z 使用 CARRY_HOVER_Z_MM，可现场调高/调低。
+ */
+#define CARRY_HOVER_Y_OFFSET_MM     30.0f    // 抓取后悬空等待时，相对抓取点 Y 的微调量
+#define CARRY_HOVER_Z_MM            PICK_SAFE_LIFT_HEIGHT_MM  // 抓取后悬空等待的绝对 Z 高度
+
 /* 抓取后抬升 IK 失败自动重试参数。
  * 场景：箱子坐标太靠外时，能下压抓到，但后续抬升姿态可能 IK 无解或超限。
  * 处理：每次失败后，把箱子 X/Y 沿着“朝机械臂原点方向”回收一小段，再重新抓。

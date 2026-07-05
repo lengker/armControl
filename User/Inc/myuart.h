@@ -66,26 +66,26 @@ void My_UART_Init(void);
 void uart_RX_decode(UART_HandleTypeDef *huart, ProtocolHandler *protocolHandler);
 
 /**
- * @brief 通过 USART2 发送机械臂状态消息给小电脑
+ * @brief 通过 UART4 发送机械臂状态消息给小电脑
  * @param[in] status 状态类型
  * @param[in] detail 额外描述字符串，可以为空
  */
-void UART2_ReportStatus(ArmReportStatus_t status, const char *detail);
+void UART4_ReportStatus(ArmReportStatus_t status, const char *detail);
 
 /**
  * @brief 发送“超出限位，无法抓取”消息
  */
-void UART2_Report_OutOfLimit(void);
+void UART4_Report_OutOfLimit(void);
 
 /**
  * @brief 发送“已经抓稳，狗可以移动了”消息
  */
-void UART2_Report_Grasped(void);
+void UART4_Report_Grasped(void);
 
 /**
  * @brief 发送“已经放下，狗可以移动了”消息
  */
-void UART2_Report_Placed(void);
+void UART4_Report_Placed(void);
 
 /**
  * @brief 模拟视觉坐标输入（用于无相机调试）
