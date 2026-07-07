@@ -518,6 +518,8 @@ void DogCmd_Callback(uint8_t* buf) {
 
 /* Forward declaration for vision frame handling used by USART2 parser */
 void Vision16_Callback(uint8_t* buf) {
+    static uint32_t zero_coord_start_tick = 0;
+    static uint32_t zero_coord_last_msg_tick = 0;
     uint8_t checksum = 0;
     for (int i = 0; i < UART4_VISION_FRAME_LEN - 2; i++) {
         checksum += buf[i];
@@ -545,9 +547,65 @@ void Vision16_Callback(uint8_t* buf) {
     g_system.camera.timestamp = osKernelGetTickCount();
     g_system.camera.valid = true;
 
+    /* 全 0 坐标保护：
+     * 视觉端有时会在还没有识别到箱子时持续发送 Cam(0,0,0)。
+     * 这个值不能直接参与坐标转换和抓取，否则机械臂会去抓一个无意义目标。
+     * 处理策略：只有在 AUTO + IDLE 下连续收到全 0 满 VISION_ZERO_FALLBACK_DELAY_MS，
+     * 才使用 config.h 里预设的 SELF_TEST_BOX_X/Y/Z_MM 开始抓取。
+     */
+    bool all_zero_coord = (fabsf(cam_x) < 0.001f) &&
+                          (fabsf(cam_y) < 0.001f) &&
+                          (fabsf(cam_z) < 0.001f);
+    if (all_zero_coord) {
+        uint32_t now = osKernelGetTickCount();
+
+        if (g_system.work_mode != WORK_MODE_AUTO || g_system.sm.current_state != STATE_IDLE) {
+            zero_coord_start_tick = 0;
+            zero_coord_last_msg_tick = 0;
+            printf("\r\n[Vision-UART4] 收到 Cam(0,0,0)，但当前 state=%s/mode=%d，暂不启用预设坐标抓取。\r\n",
+                   StateMachine_GetStateName(g_system.sm.current_state),
+                   (int)g_system.work_mode);
+            return;
+        }
+
+        if (zero_coord_start_tick == 0) {
+            zero_coord_start_tick = now;
+            zero_coord_last_msg_tick = 0;
+            printf("\r\n[Vision-UART4] 检测到全 0 坐标，开始等待 %ums；若持续全 0，将使用预设箱子坐标抓取。\r\n",
+                   (unsigned int)VISION_ZERO_FALLBACK_DELAY_MS);
+        }
+
+        uint32_t elapsed = now - zero_coord_start_tick;
+        if (elapsed >= VISION_ZERO_FALLBACK_DELAY_MS) {
+            g_system.mission.box.x = SELF_TEST_BOX_X_MM;
+            g_system.mission.box.y = SELF_TEST_BOX_Y_MM;
+            g_system.mission.box.z = SELF_TEST_BOX_Z_MM;
+            g_system.mission.grab_waiting_next_vision = false;
+            g_system.mission.pick_ik_retry_count = 0;
+
+            printf("[Vision-UART4] 全 0 坐标已持续 %lums，使用预设箱子坐标抓取: box=(%.1f, %.1f, %.1f)\r\n",
+                   (unsigned long)elapsed,
+                   g_system.mission.box.x,
+                   g_system.mission.box.y,
+                   g_system.mission.box.z);
+
+            zero_coord_start_tick = 0;
+            zero_coord_last_msg_tick = 0;
+            StateMachine_Transition(STATE_MOVE_TO_BOX1);
+        } else if (zero_coord_last_msg_tick == 0 || (now - zero_coord_last_msg_tick) >= 500) {
+            printf("[Vision-UART4] 全 0 坐标等待中: %lums/%ums\r\n",
+                   (unsigned long)elapsed,
+                   (unsigned int)VISION_ZERO_FALLBACK_DELAY_MS);
+            zero_coord_last_msg_tick = now;
+        }
+        return;
+    }
+
+    zero_coord_start_tick = 0;
+    zero_coord_last_msg_tick = 0;
+
     float arm_x, arm_y, arm_z;
     Calculate_CameraToArm(cam_x, cam_y, cam_z, &arm_x, &arm_y, &arm_z);
-
     g_system.camera.converted.x = arm_x;
     g_system.camera.converted.y = arm_y;
     g_system.camera.converted.z = arm_z;

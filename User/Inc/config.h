@@ -1,4 +1,4 @@
-#ifndef CONFIG_H
+﻿#ifndef CONFIG_H
 #define CONFIG_H
 
 /* ========== 系统配置 ========== */
@@ -22,7 +22,6 @@
  *   Z 使用 CARRY_HOVER_Z_MM，可现场调高/调低。
  */
 #define CARRY_HOVER_Y_OFFSET_MM     30.0f    // 抓取后悬空等待时，相对抓取点 Y 的微调量
-#define CARRY_HOVER_Z_MM            230.0f
 
 /* 抓取后抬升 IK 失败自动重试参数。
  * 场景：箱子坐标太靠外时，能下压抓到，但后续抬升姿态可能 IK 无解或超限。
@@ -137,6 +136,14 @@
 #define SELF_TEST_BOX_X_MM          31.7f
 #define SELF_TEST_BOX_Y_MM          -446.4f
 #define SELF_TEST_BOX_Z_MM          -214.1f
+
+/* UART4 新坐标帧全 0 保护：
+ * 如果小电脑连续发送 Cam(0,0,0)，说明视觉端可能还没识别到有效箱子。
+ * 机械臂不会立刻把 0 坐标当成真实目标；持续全 0 满这个时间后，
+ * 才使用上面的 SELF_TEST_BOX_X/Y/Z_MM 预设箱子坐标开始抓取。
+ * 现场如果想改等待时长，只需要改下面这个 VISION_ZERO_FALLBACK_DELAY_MS。
+ */
+#define VISION_ZERO_FALLBACK_DELAY_MS  2000
 #define SELF_TEST_RETRY_BOX_X_MM    32.0f
 #define SELF_TEST_RETRY_BOX_Y_MM    -447.1f
 #define SELF_TEST_RETRY_BOX_Z_MM    -214.2f

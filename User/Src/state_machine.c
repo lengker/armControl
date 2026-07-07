@@ -1,4 +1,4 @@
-/**
+﻿/**
  ******************************************************************************
  * @file    state_machine.c
  * @brief   自动抓取流程状态机实现 (极致丝滑、零延迟衔接、全注释版本)
@@ -594,7 +594,7 @@ void State_LiftBox(void) {
         StateMachine_Transition(STATE_MOVE_TO_PLACE);
     } else {
         printf("[错误] 移动到侧边携带悬空点失败 ret=%d\r\n", carry_ret);
-        UART2_Report_OutOfLimit();
+        UART4_Report_OutOfLimit();
         StateMachine_Reset(false);
     }
     return;
