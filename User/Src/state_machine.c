@@ -76,17 +76,6 @@ static bool Check_Motor_Arrived(uint8_t id, float target_angle, float tolerance)
     return false;
 }
 
-static float ClampFloatLocal(float value, float min_value, float max_value) {
-    if (value < min_value) return min_value;
-    if (value > max_value) return max_value;
-    return value;
-}
-
-static float CalculatePlaceBaseAngleDeg(float x, float y) {
-    const float rad_to_deg = 57.2957795f;
-    return ClampFloatLocal(atan2f(y, x) * rad_to_deg, J0_MIN, J0_MAX);
-}
-
 static bool TryPullBackBoxForIkRetry(uint8_t failed_step, int ret) {
     if (ret != -11) {
         return false;
@@ -646,24 +635,19 @@ void State_LiftBox(void) {
  */
 void State_MoveToPlace(void) {
     static uint8_t step = 0;
-    static uint32_t base_rotate_start_time = 0;
     static uint32_t last_wait_msg_time = 0;
     int ret;
 
     if (g_reset_move_to_place_steps) {
         step = 0;
-        base_rotate_start_time = 0;
         last_wait_msg_time = 0;
         g_reset_move_to_place_steps = false;
     }
 
-    // 获取放置点坐标
     float place_x = g_system.mission.place.x;
     float place_y = g_system.mission.place.y;
+    float place_z = g_system.mission.place.z;
     uint8_t place_layer = g_system.mission.place_layer;
-
-    // 定义避让相机的安全半径 (毫米)
-    const float SAFE_CLEARANCE_RADIUS = 350.0f;
 
     bool run_next = true;
 
@@ -672,13 +656,13 @@ void State_MoveToPlace(void) {
 
         switch (step) {
         case 0:
-            /* 抓取完成后，狗还需要带着箱子移动到放置区。
-             * 新协议中放置层数随 0x02 指令一起发来，因此这里不能提前移动到放置点。
-             * 只有收到合法的 0x02 + 层数参数后，才进入后续一层/二层放置路径。
+            /* 抓取完成后，箱子已经悬空停在抓取侧。
+             * 这里等待狗/小电脑发送 put 1 或 put 2；等待期间不断刷新 state_enter_time，
+             * 避免“狗正在移动去放置区”时状态机误判超时。
              */
             if (!g_system.mission.place_release_requested) {
                 if (osKernelGetTickCount() - last_wait_msg_time > 2000) {
-                    printf("✓ 等待狗到达放置区并发送放置指令 AA 99 02 <10|20> checksum 0D...\r\n");
+                    printf("✓ 等待放置指令：UART4 AA 99 02 <10|20> checksum 0D，或 UART1 put 1/put 2...\r\n");
                     last_wait_msg_time = osKernelGetTickCount();
                 }
                 g_system.sm.state_enter_time = osKernelGetTickCount();
@@ -686,8 +670,12 @@ void State_MoveToPlace(void) {
                 break;
             }
 
-            printf("\r\n--- 阶段4: 收到第%u层放置请求，安全避障并送出 ---\r\n", place_layer);
-            printf("→ 1. 伸长避障 (X=%.1f)\r\n", SAFE_CLEARANCE_RADIUS);
+            printf("\r\n--- 阶段4: 收到第%u层固定放置请求 ---\r\n", place_layer);
+            printf("→ 固定放置目标: place=(%.1f, %.1f, %.1f)\r\n", place_x, place_y, place_z);
+            printf("→ 放置前先到正前方过渡点: front=(%.1f, %.1f, %.1f)\r\n",
+                   FIXED_PLACE_FRONT_X_MM,
+                   FIXED_PLACE_FRONT_Y_MM,
+                   FIXED_PLACE_FRONT_Z_MM);
 
             step = 1;
             run_next = true;
@@ -695,81 +683,39 @@ void State_MoveToPlace(void) {
             break;
 
         case 1:
-            printf("→ 2. 伸长避障 (X=%.1f)\r\n", SAFE_CLEARANCE_RADIUS);
-
-            // 第一步：直伸出，将旋转半径拉大，避开近端相机
-            ret = Motion_MoveToXYZ_RuckigSmooth(SAFE_CLEARANCE_RADIUS, 0.0f, current_arm_z, PICK_PITCH_DEG, 2.0f);
+            /* 先从抓取侧悬空位移动到机械臂正前方的安全高度。
+             * 这个高度由 FIXED_PLACE_FRONT_Z_MM 控制，现场如果带箱子转向时碰撞，优先调高它。
+             */
+            ret = Motion_MoveToXYZ_RuckigSmooth(FIXED_PLACE_FRONT_X_MM,
+                                                FIXED_PLACE_FRONT_Y_MM,
+                                                FIXED_PLACE_FRONT_Z_MM,
+                                                PICK_PITCH_DEG,
+                                                MOTION_PLACE_DURATION_S);
             if (ret != 0) goto ERROR_HANDLER;
 
+            printf("✓ 已到正前方过渡点\r\n");
             step = 2;
-            run_next = true; // 【瞬间接续】伸展到位瞬间，立刻切入下一步
+            run_next = true;
             g_system.sm.state_enter_time = osKernelGetTickCount();
             break;
 
         case 2:
-            if (place_layer == 2) {
-                float target_base_angle = CalculatePlaceBaseAngleDeg(place_x, place_y);
+            /* 再从正前方过渡点前往固定放置点上方。
+             * 注意：这里仍停在 FIXED_PLACE_FRONT_Z_MM 高度，真正下压到 place_z 在 State_ReleaseBox() 中完成。
+             */
+            printf("→ 前往固定放置点上方: hover=(%.1f, %.1f, %.1f), release_z=%.1f\r\n",
+                   place_x,
+                   place_y,
+                   FIXED_PLACE_FRONT_Z_MM,
+                   place_z);
 
-                printf("→ 3. 二层专用：保持Z不变，只旋转底盘到 %.1f°\r\n", target_base_angle);
-
-                /* 二层放置时，箱子底部离第一层很近。
-                 * 这里故意不让大小臂同时联动，只让底盘转到放置方向：
-                 *   - 大臂、小臂保持当前角度，所以末端 Z 和伸出半径基本不变；
-                 *   - 等底盘方向对准后，再进入下一步移动到放置点上方；
-                 *   - 这样可以减少箱子横向扫过第一层时发生碰撞的概率。
-                 *
-                 * 注意：这里使用 set_angle() 下发底盘目标角，不调用 get_angle() 等待回读。
-                 * 等待时间由 PLACE_LAYER2_BASE_ROTATE_SETTLE_MS 给定，现场可按底盘速度调大/调小。
-                 */
-                set_angle(ID_BASE,
-                          target_base_angle,
-                          PLACE_LAYER2_BASE_ROTATE_SPEED_DEG_S,
-                          PLACE_LAYER2_BASE_ROTATE_ACCEL_DEG_S2,
-                          1);
-
-                current_joint_0 = target_base_angle;
-                forward_kinematics_default(current_joint_0,
-                                          current_joint_1,
-                                          current_joint_2,
-                                          0,
-                                          &current_arm_x,
-                                          &current_arm_y,
-                                          &current_arm_z);
-
-                base_rotate_start_time = osKernelGetTickCount();
-                step = 3;
-                g_system.sm.state_enter_time = osKernelGetTickCount();
-                break;
-            }
-
-            printf("→ 3. 一层流程：复合运动直达放置点上方\r\n");
-            ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 0);
-
+            ret = Motion_MoveToXYZ_RuckigSmooth(place_x,
+                                                place_y,
+                                                FIXED_PLACE_FRONT_Z_MM,
+                                                PICK_PITCH_DEG,
+                                                MOTION_PLACE_DURATION_S);
             if (ret == 0) {
-                printf("✓ 一层已到达放置点上方，进入释放流程\r\n");
-                g_system.mission.place_release_requested = false;
-                step = 0;
-                StateMachine_Transition(STATE_RELEASE_ALL);
-            } else {
-                goto ERROR_HANDLER;
-            }
-            break;
-
-        case 3:
-            if (osKernelGetTickCount() - base_rotate_start_time >= PLACE_LAYER2_BASE_ROTATE_SETTLE_MS) {
-                printf("✓ 二层底盘旋转等待完成\r\n");
-                step = 4;
-                run_next = true;
-                g_system.sm.state_enter_time = osKernelGetTickCount();
-            }
-            break;
-
-        case 4:
-            printf("→ 4. 二层专用：移动到放置点上方\r\n");
-            ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 0);
-
-            if (ret == 0) {
-                printf("✓ 二层已到达放置点上方，进入释放流程\r\n");
+                printf("✓ 已到固定放置点上方，进入释放流程\r\n");
                 g_system.mission.place_release_requested = false;
                 step = 0;
                 StateMachine_Transition(STATE_RELEASE_ALL);
@@ -782,18 +728,12 @@ void State_MoveToPlace(void) {
     return;
 
     ERROR_HANDLER:
-        printf("[错误] 阶段4失败, ret=%d\r\n", ret);
+        printf("[错误] 阶段4固定放置移动失败, ret=%d\r\n", ret);
         UART4_Report_OutOfLimit();
-    step = 0;
-    Pump_Off();
-    StateMachine_Reset(false);
+        step = 0;
+        Pump_Off();
+        StateMachine_Reset(false);
 }
-
-
-/**
- * @brief 释放箱子状态处理
- * @note 抓取的逆过程：下压放置 → 释放 → 抬升 → 回零
- */
 void State_ReleaseBox(void) {
     static uint8_t step = 0;
     static uint32_t timer = 0;
@@ -853,10 +793,23 @@ void State_ReleaseBox(void) {
             printf("→ 抬升到安全高度\r\n");
             ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 2.0f);
             if (ret != 0) goto ERROR_HANDLER;
+            // 抬升完成，继续回初始姿态
+            step++;
+            run_next = true;
+            g_system.sm.state_enter_time = osKernelGetTickCount();
+            break;
 
+        case 4: // 回到初始直角姿态（收臂回零）
+            printf("→ 回到初始姿态 (235, 0, 240)\r\n");
+            ret = Motion_MoveToXYZ_RuckigSmooth(235.0f, 0.0f, 240.0f, PICK_PITCH_DEG, 2.0f);
+            if (ret != 0) {
+                // 如果回零失败，也认为任务完成（或报错）
+                printf("[警告] 回到初始姿态失败，ret=%d\r\n", ret);
+            } else {
+                printf("✓ 已回到初始姿态\r\n");
+            }
             // 全部任务完成
             printf("\r\n╔═════════════════ ✓ 任务完成 ═════════════════╗\r\n");
-
             step = 0;
             StateMachine_Reset(true);
             break;

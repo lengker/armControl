@@ -23,7 +23,7 @@ typedef struct {
 #define J1_MIN  0.0f
 #define J1_MAX  120.0f
 // 关节2：小臂角度 (直接角度限制)
-#define J2_MIN  -70.0f
+#define J2_MIN  -80.0f
 #define J2_MAX  120.0f
 
 /* --- 大臂和小臂夹角范围定义 --- */

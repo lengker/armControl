@@ -121,24 +121,26 @@ void forward_kinematics_default(float theta0, float theta1, float theta2, float 
  */
 int inverse_kinematics(float x, float y, float z, float target_absolute_pitch, JointAngles_t *angles)
 {
-    angles->theta0 = atan2f(y, x) * RAD_TO_DEG; // 底座角度
-    
-    // 计算末端在机械臂平面内的坐标 (r, z)
+    angles->theta0 = atan2f(y, x) * RAD_TO_DEG;
+
     float r_target = sqrtf(x*x + y*y);
     float z_target = z;
 
-    // 腕部解耦 (Wrist Decoupling)
     float pitch_rad = target_absolute_pitch * DEG_TO_RAD;
     float r_wrist = r_target - ARM_L3 * cosf(pitch_rad);
     float z_wrist = z_target - ARM_L3 * sinf(pitch_rad);
 
-    // 两连杆解算 (大臂 L1，小臂 L2)
     float D_sq = r_wrist*r_wrist + z_wrist*z_wrist;
     float D = sqrtf(D_sq);
-    
+
     // 检查工作空间
-    if (D > (ARM_L1 + ARM_L2) || D < fabsf(ARM_L1 - ARM_L2)) {
-        return -1; // 不可达
+    float D_min = fabsf(ARM_L1 - ARM_L2);
+    float D_max = ARM_L1 + ARM_L2;
+    if (D > D_max || D < D_min) {
+        // 打印超限信息
+        printf("[IK超限] 腕部距离 D=%.3f mm 超出允许范围 [%.3f, %.3f] mm\r\n",
+               D, D_min, D_max);
+        return -1;
     }
 
     // 利用余弦定理计算几何角度
@@ -169,68 +171,67 @@ JointAngles_t optimize_and_limit_angles(JointAngles_t target_input, float curren
 {
     JointAngles_t safe_angles;
     
-    // 只在调试模式下打印（通过宏控制）
-    #if DEBUG_KINEMATICS == 1
-    printf("[限位前] Th0=%.1f, Th1=%.1f, Th2=%.1f\r\n",
-           target_input.theta0, target_input.theta1, target_input.theta2);
-    #endif
-    
     // 1. 关节0：最短路径优化
     safe_angles.theta0 = find_shortest_path(target_input.theta0, current_theta0);
-    
+
+    // 记录各关节限位前的值
+    float pre_theta0 = safe_angles.theta0;
+    float pre_theta1 = target_input.theta1;
+    float pre_theta2 = target_input.theta2;
+
     // 2. 关节0~2：安全范围限制
     safe_angles.theta0 = clamp_float(safe_angles.theta0, J0_MIN, J0_MAX);
+    if (pre_theta0 != safe_angles.theta0) {
+        printf("[限位] theta0 超出范围: %.1f -> %.1f (允许范围: %.1f ~ %.1f)\r\n",
+               pre_theta0, safe_angles.theta0, J0_MIN, J0_MAX);
+    }
+
     safe_angles.theta1 = clamp_float(target_input.theta1, J1_MIN, J1_MAX);
+    if (pre_theta1 != safe_angles.theta1) {
+        printf("[限位] theta1 超出范围: %.1f -> %.1f (允许范围: %.1f ~ %.1f)\r\n",
+               pre_theta1, safe_angles.theta1, J1_MIN, J1_MAX);
+    }
+
     safe_angles.theta2 = clamp_float(target_input.theta2, J2_MIN, J2_MAX);
-    
+    if (pre_theta2 != safe_angles.theta2) {
+        printf("[限位] theta2 超出范围: %.1f -> %.1f (允许范围: %.1f ~ %.1f)\r\n",
+               pre_theta2, safe_angles.theta2, J2_MIN, J2_MAX);
+    }
+
     // 3. 大臂和小臂夹角限制
-    // 内角 = 180° - |theta2 - theta1|
     float angle_diff = fabsf(safe_angles.theta2 - safe_angles.theta1);
     float arm_angle_inner = 180.0f - angle_diff;
-    
-    #if DEBUG_KINEMATICS == 1
-    printf("[夹角检查] 角度差=%.1f°, 内角=%.1f° (范围: %.1f°~%.1f°)\r\n", 
-           angle_diff, arm_angle_inner, ARM_ANGLE_MIN, ARM_ANGLE_MAX);
-    #endif
-    
+
     if (arm_angle_inner < ARM_ANGLE_MIN) {
-        // 内角太小（过度折叠），需要减小角度差
         float target_diff = 180.0f - ARM_ANGLE_MIN;
+        float old_theta2 = safe_angles.theta2;
         if (safe_angles.theta2 > safe_angles.theta1) {
-            // theta2更大，减小theta2
             safe_angles.theta2 = safe_angles.theta1 + target_diff;
         } else {
-            // theta1更大，增大theta2
             safe_angles.theta2 = safe_angles.theta1 - target_diff;
         }
-        #if DEBUG_KINEMATICS == 1
-        printf("[夹角限位] 内角过小，调整theta2: %.1f -> %.1f\r\n", 
-               target_input.theta2, safe_angles.theta2);
-        #endif
+        printf("[夹角限位] 内角 %.1f° < 最小允许 %.1f°，调整 theta2: %.1f -> %.1f (允许内角: %.1f° ~ %.1f°)\r\n",
+               arm_angle_inner, ARM_ANGLE_MIN, old_theta2, safe_angles.theta2, ARM_ANGLE_MIN, ARM_ANGLE_MAX);
     }
     else if (arm_angle_inner > ARM_ANGLE_MAX) {
-        // 内角太大（过度伸展），需要增大角度差
         float target_diff = 180.0f - ARM_ANGLE_MAX;
+        float old_theta2 = safe_angles.theta2;
         if (safe_angles.theta2 > safe_angles.theta1) {
-            // theta2更大，增大theta2
             safe_angles.theta2 = safe_angles.theta1 + target_diff;
         } else {
-            // theta1更大，减小theta2
             safe_angles.theta2 = safe_angles.theta1 - target_diff;
         }
-        #if DEBUG_KINEMATICS == 1
-        printf("[夹角限位] 内角过大，调整theta2: %.1f -> %.1f\r\n", 
-               target_input.theta2, safe_angles.theta2);
-        #endif
+        printf("[夹角限位] 内角 %.1f° > 最大允许 %.1f°，调整 theta2: %.1f -> %.1f (允许内角: %.1f° ~ %.1f°)\r\n",
+               arm_angle_inner, ARM_ANGLE_MAX, old_theta2, safe_angles.theta2, ARM_ANGLE_MIN, ARM_ANGLE_MAX);
     }
-    
-    // 再次确保 theta2 在其机械范围内
+
+    // 4. 再次确保 theta2 在其机械范围内（因为夹角调整可能使其超限）
+    float pre_theta2_again = safe_angles.theta2;
     safe_angles.theta2 = clamp_float(safe_angles.theta2, J2_MIN, J2_MAX);
-    
-    #if DEBUG_KINEMATICS == 1
-    printf("[限位后] Th0=%.1f, Th1=%.1f, Th2=%.1f\r\n",
-           safe_angles.theta0, safe_angles.theta1, safe_angles.theta2);
-    #endif
-    
+    if (pre_theta2_again != safe_angles.theta2) {
+        printf("[限位] theta2 在夹角调整后超出范围: %.1f -> %.1f (允许范围: %.1f ~ %.1f)\r\n",
+               pre_theta2_again, safe_angles.theta2, J2_MIN, J2_MAX);
+    }
+
     return safe_angles;
 }

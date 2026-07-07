@@ -22,7 +22,7 @@
  *   Z 使用 CARRY_HOVER_Z_MM，可现场调高/调低。
  */
 #define CARRY_HOVER_Y_OFFSET_MM     30.0f    // 抓取后悬空等待时，相对抓取点 Y 的微调量
-#define CARRY_HOVER_Z_MM            PICK_SAFE_LIFT_HEIGHT_MM  // 抓取后悬空等待的绝对 Z 高度
+#define CARRY_HOVER_Z_MM            230.0f
 
 /* 抓取后抬升 IK 失败自动重试参数。
  * 场景：箱子坐标太靠外时，能下压抓到，但后续抬升姿态可能 IK 无解或超限。
@@ -43,7 +43,7 @@
 /* ========== 放置流程参数 ========== */
 #define PLACE_APPROACH_OFFSET_Z_MM  150.0f   // 放置预备点Z轴偏移（放置点上方的安全距离）
 #define PLACE_FIRST_LIFT_MM         50.0f    // 放置后第一段抬升高度（避免碰撞）
-#define PLACE_SAFE_LIFT_HEIGHT_MM   210.0f   // 放置后抬升到的绝对安全高度
+#define PLACE_SAFE_LIFT_HEIGHT_MM   100.0f   // 放置后抬升到的绝对安全高度
 
 /* ========== 圆弧运动参数 ========== */
 #define ARC_HEIGHT_MM               100.0f   // 圆弧凸起高度（正值向外凸，避免碰撞）
@@ -72,6 +72,27 @@
 #define PLACE_POINT_Y_MM            -400.0f
 #define PLACE_LAYER1_Z_MM           -100.0f
 #define PLACE_LAYER2_Z_MM           140.0f
+/* ========== 固定放置点版本参数 ==========
+ * 当前版本放箱子时不再接收小电脑发来的放置坐标。
+ * put 1 / UART4 0x02 param=0x10 使用第一组固定放置坐标。
+ * put 2 / UART4 0x02 param=0x20 使用第二组固定放置坐标。
+ * 下面两组初始值都先设为 (500, 0, 0)，现场只需要改这里即可。
+ */
+#define FIXED_PLACE_LAYER1_X_MM     520.0f
+#define FIXED_PLACE_LAYER1_Y_MM     0.0f
+#define FIXED_PLACE_LAYER1_Z_MM     0.0f
+
+#define FIXED_PLACE_LAYER2_X_MM     500.0f
+#define FIXED_PLACE_LAYER2_Y_MM     0.0f
+#define FIXED_PLACE_LAYER2_Z_MM     0.0f
+
+/* 放置前的正前方过渡点。
+ * 抓取完成后箱子先悬空在抓取侧；收到 put 后，机械臂先在这个 Z 高度转到正前方，
+ * 再前往上面的固定放置点，避免带箱子从侧边直接横扫过去。
+ */
+#define FIXED_PLACE_FRONT_X_MM      350.0f
+#define FIXED_PLACE_FRONT_Y_MM      0.0f
+#define FIXED_PLACE_FRONT_Z_MM      150.0f
 
 /* 兼容旧代码：没有明确指定层数时，默认按第一层放置。 */
 #define PLACE_POINT_Z_MM            PLACE_LAYER1_Z_MM
@@ -101,9 +122,9 @@
 #define SELF_TEST_RETRY_BOX_X_MM    32.0f
 #define SELF_TEST_RETRY_BOX_Y_MM    -447.1f
 #define SELF_TEST_RETRY_BOX_Z_MM    -214.2f
-#define SELF_TEST_PLACE_X_MM        PLACE_POINT_X_MM
-#define SELF_TEST_PLACE_Y_MM        PLACE_POINT_Y_MM
-#define SELF_TEST_PLACE_LAYER1_Z_MM PLACE_LAYER1_Z_MM
-#define SELF_TEST_PLACE_LAYER2_Z_MM PLACE_LAYER2_Z_MM
+#define SELF_TEST_PLACE_X_MM        FIXED_PLACE_LAYER1_X_MM
+#define SELF_TEST_PLACE_Y_MM        FIXED_PLACE_LAYER1_Y_MM
+#define SELF_TEST_PLACE_LAYER1_Z_MM FIXED_PLACE_LAYER1_Z_MM
+#define SELF_TEST_PLACE_LAYER2_Z_MM FIXED_PLACE_LAYER2_Z_MM
 
 #endif // CONFIG_H

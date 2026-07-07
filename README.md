@@ -1,5 +1,13 @@
 # Robo Arm Control
 
+## 当前固定放置版本
+
+- UART 分工：UART2 只接相机坐标 `AA55`；UART4 接动作指令 `AA99` 并回传状态；UART1 只做 VOFA 文本自测。
+- 抓取逻辑：如果已经收到过相机坐标，`grab/0x01` 后等待下一帧相机坐标再抓；如果从未收到相机坐标，则直接使用 `SELF_TEST_BOX_X/Y/Z_MM` 默认箱子坐标抓取。
+- 抓取完成后：机械臂不回正前方，而是把箱子悬空停在抓取侧，悬空高度由 `CARRY_HOVER_Z_MM` 配置。
+- 放置逻辑：不再接收外部放置坐标。`put 1` / `0x02 param=0x10` 使用 `FIXED_PLACE_LAYER1_X/Y/Z_MM`；`put 2` / `0x02 param=0x20` 使用 `FIXED_PLACE_LAYER2_X/Y/Z_MM`。
+- 放置路径：收到 `put` 后，先移动到正前方过渡点 `FIXED_PLACE_FRONT_X/Y/Z_MM`，再前往固定放置点上方，最后下压到对应固定 Z 释放。
+
 STM32G474 机械臂控制工程，用于机械狗平台上的箱子抓取、搬运和分层放置。工程基于 FreeRTOS、STM32 HAL、FDCAN、大然电机库和 Ruckig 关节空间轨迹生成。
 
 调参和现场测试说明已单独整理到 [调参文档](调参文档/README.md)。根目录 README 只维护工程总览、模块结构和开发入口。

@@ -42,7 +42,7 @@ SystemContext_t g_system = {
         .timestamp = 0
     },
     .mission = {
-        .box = {0, 0, 0},
+        .box = {SELF_TEST_BOX_X_MM, SELF_TEST_BOX_Y_MM, SELF_TEST_BOX_Z_MM},
         /* 放置点默认值。
          * 实际比赛时，X/Y 后续可以由小电脑更新；
          * 如果小电脑没有给放置点 X/Y，就使用 config.h 里的 PLACE_POINT_X/Y_MM。
@@ -146,9 +146,26 @@ void MyUART_HandlePendingDogCmds(void) {
                  * 狗移动到箱子附近期间，之前的坐标可能已经过时；因此这里只置位等待标志。
                  * 下一帧视觉坐标到达 Vision_Callback() 时，才把那一帧写入 mission.box 并进入 MOVE_TO_BOX。
                  */
-                g_system.mission.grab_waiting_next_vision = true;
-                g_system.mission.pick_ik_retry_count = 0;
-                printf("[USART-RX] START_GRAB accepted. Waiting for next vision frame before moving.\r\n");
+                if (g_system.camera.valid) {
+                    /* 已经收到过相机坐标：按自动流程要求，不立刻用旧坐标抓。
+                     * 这里先“武装”抓取，等下一帧 UART2 相机坐标到达后，再用最新坐标进入抓取。
+                     */
+                    g_system.mission.grab_waiting_next_vision = true;
+                    g_system.mission.pick_ik_retry_count = 0;
+                    printf("[USART-RX] START_GRAB accepted. Camera valid, waiting for next vision frame before moving.\r\n");
+                } else {
+                    /* 从未收到相机坐标：允许用 config.h 里的默认箱子坐标直接测试抓取。 */
+                    g_system.mission.box.x = SELF_TEST_BOX_X_MM;
+                    g_system.mission.box.y = SELF_TEST_BOX_Y_MM;
+                    g_system.mission.box.z = SELF_TEST_BOX_Z_MM;
+                    g_system.mission.grab_waiting_next_vision = false;
+                    g_system.mission.pick_ik_retry_count = 0;
+                    printf("[USART-RX] No camera coordinate yet, use default box=(%.1f, %.1f, %.1f) and move now.\r\n",
+                           g_system.mission.box.x,
+                           g_system.mission.box.y,
+                           g_system.mission.box.z);
+                    StateMachine_Transition(STATE_MOVE_TO_BOX1);
+                }
             } else {
                 printf("[USART-RX] 警告：机械臂正忙，忽略指令。当前状态=%s\r\n",
                        StateMachine_GetStateName(g_system.sm.current_state));
@@ -158,11 +175,17 @@ void MyUART_HandlePendingDogCmds(void) {
             printf("\r\n[USART-RX] Process pending [02] -> PLACE_REQUEST\r\n");
             if (g_system.sm.current_state == STATE_MOVE_TO_PLACE) {
                 if (param == 0x10) {
+                    /* 固定放置点版本：第一层直接使用 config.h 中的第一组坐标。 */
                     g_system.mission.place_layer = 1;
-                    g_system.mission.place.z = PLACE_LAYER1_Z_MM;
+                    g_system.mission.place.x = FIXED_PLACE_LAYER1_X_MM;
+                    g_system.mission.place.y = FIXED_PLACE_LAYER1_Y_MM;
+                    g_system.mission.place.z = FIXED_PLACE_LAYER1_Z_MM;
                 } else if (param == 0x20) {
+                    /* 固定放置点版本：第二层直接使用 config.h 中的第二组坐标。 */
                     g_system.mission.place_layer = 2;
-                    g_system.mission.place.z = PLACE_LAYER2_Z_MM;
+                    g_system.mission.place.x = FIXED_PLACE_LAYER2_X_MM;
+                    g_system.mission.place.y = FIXED_PLACE_LAYER2_Y_MM;
+                    g_system.mission.place.z = FIXED_PLACE_LAYER2_Z_MM;
                 } else {
                     printf("[USART-RX] 警告：放置指令参数非法 param=0x%02X，应为 0x10(一层) 或 0x20(二层)，拒绝释放！\r\n",
                            param);
@@ -366,7 +389,9 @@ static void parse_text_command(char* cmd) {
 
         char* layer_str = strtok(NULL, " \r\n");
         uint8_t place_layer = 1;
-        float place_z = SELF_TEST_PLACE_LAYER1_Z_MM;
+        float place_x = FIXED_PLACE_LAYER1_X_MM;
+        float place_y = FIXED_PLACE_LAYER1_Y_MM;
+        float place_z = FIXED_PLACE_LAYER1_Z_MM;
         uint8_t place_param = 0x10;
 
         /* 自发自收放置层数选择：
@@ -381,11 +406,15 @@ static void parse_text_command(char* cmd) {
         if (layer_str) {
             if (strcmp(layer_str, "1") == 0) {
                 place_layer = 1;
-                place_z = SELF_TEST_PLACE_LAYER1_Z_MM;
+                place_x = FIXED_PLACE_LAYER1_X_MM;
+                place_y = FIXED_PLACE_LAYER1_Y_MM;
+                place_z = FIXED_PLACE_LAYER1_Z_MM;
                 place_param = 0x10;
             } else if (strcmp(layer_str, "2") == 0) {
                 place_layer = 2;
-                place_z = SELF_TEST_PLACE_LAYER2_Z_MM;
+                place_x = FIXED_PLACE_LAYER2_X_MM;
+                place_y = FIXED_PLACE_LAYER2_Y_MM;
+                place_z = FIXED_PLACE_LAYER2_Z_MM;
                 place_param = 0x20;
             } else {
                 printf("[CMD] Usage: put <1|2>\r\n");
@@ -395,8 +424,8 @@ static void parse_text_command(char* cmd) {
             }
         }
 
-        SelfLoopback_LoadPlaceCoordinate(SELF_TEST_PLACE_X_MM,
-                                         SELF_TEST_PLACE_Y_MM,
+        SelfLoopback_LoadPlaceCoordinate(place_x,
+                                         place_y,
                                          place_z,
                                          place_layer);
         g_pending_dog_cmd_id = 0x02;
