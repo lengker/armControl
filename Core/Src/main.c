@@ -124,6 +124,7 @@ int main(void)
   
   // 初始化气泵控制
   Pump_Init();
+  fa_Init();
   printf("[Main] Pump initialized\r\n");
   
   // 初始化运动控制和稳定系统

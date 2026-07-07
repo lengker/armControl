@@ -245,6 +245,7 @@ void StateMachine_Reset(bool clear_retry) {
 
     // 确保气泵关闭
     Pump_Off();
+    fa_On();
     g_system.status.pump_on = false;
 }
 
@@ -426,6 +427,7 @@ ERROR_HANDLER:
     printf("[错误] 阶段1失败, ret=%d\r\n", ret);
     step = 0;
     Pump_Off();
+    fa_On();
     StateMachine_Reset(false);
 }
 
@@ -463,6 +465,7 @@ void State_GrabBox(void) {
         case 1: // 开启气泵
             printf("\n→ 开启气泵\r\n");
             Pump_On();
+            fa_Off();
             g_system.status.pump_on = true;
             timer = osKernelGetTickCount(); // 记录当前时间
 
@@ -487,6 +490,7 @@ void State_GrabBox(void) {
             if (ret != 0) {
                 if (TryPullBackBoxForIkRetry(step, ret)) {
                     Pump_Off();
+                    fa_On();
                     g_system.status.pump_on = false;
                     step = 0;
                     timer = 0;
@@ -507,6 +511,7 @@ void State_GrabBox(void) {
             if (ret != 0) {
                 if (TryPullBackBoxForIkRetry(step, ret)) {
                     Pump_Off();
+                    fa_On();
                     g_system.status.pump_on = false;
                     step = 0;
                     timer = 0;
@@ -540,6 +545,7 @@ void State_GrabBox(void) {
             } else {
                 if (TryPullBackBoxForIkRetry(step, ret)) {
                     Pump_Off();
+                    fa_On();
                     g_system.status.pump_on = false;
                     step = 0;
                     timer = 0;
@@ -558,6 +564,7 @@ ERROR_HANDLER:
     UART4_Report_OutOfLimit(); // 汇报当前接受到的坐标无法抓取
     step = 0;
     Pump_Off();
+    fa_On();
     StateMachine_Reset(false);
 }
 
@@ -732,6 +739,7 @@ void State_MoveToPlace(void) {
         UART4_Report_OutOfLimit();
         step = 0;
         Pump_Off();
+        fa_On();
         StateMachine_Reset(false);
 }
 void State_ReleaseBox(void) {
@@ -771,6 +779,7 @@ void State_ReleaseBox(void) {
         case 1:
             printf("→ 关闭气泵，释放物体\r\n");
             Pump_Off();
+            fa_On();
             g_system.status.pump_on = false;
             timer = osKernelGetTickCount();
 
@@ -822,6 +831,7 @@ ERROR_HANDLER:
     UART4_Report_OutOfLimit();
     step = 0;
     Pump_Off();
+    fa_On();
     StateMachine_Reset(false);
 }
 
@@ -835,6 +845,7 @@ void State_Error(void) {
     // 确保气泵关闭
     if (g_system.status.pump_on) {
         Pump_Off();
+        fa_On();
         g_system.status.pump_on = false;
     }
 

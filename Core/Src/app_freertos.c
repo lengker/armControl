@@ -195,6 +195,7 @@ void StartPickAndPlace(void *argument)
   
   // 初始化外设
   Pump_Init();
+  fa_Init();
   My_UART_Init();
   
   // 初始化状态机

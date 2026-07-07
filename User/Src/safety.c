@@ -52,6 +52,7 @@ void Safety_EmergencyStop(void) {
     
     // 1. 立即关闭气泵
     Pump_Off();
+    fa_On();
     g_system.status.pump_on = false;
     
     // 2. 设置紧急停止标志

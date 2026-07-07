@@ -318,10 +318,12 @@ static void parse_text_command(char* cmd) {
         if (state_str) {
             if (strcmp(state_str, "on") == 0) {
                 Pump_On();
+                fa_Off();
                 g_system.status.pump_on = true;
                 printf("[CMD] Pump ON\r\n");
             } else if (strcmp(state_str, "off") == 0) {
                 Pump_Off();
+                fa_On();
                 g_system.status.pump_on = false;
                 printf("[CMD] Pump OFF\r\n");
             } else {
@@ -955,10 +957,12 @@ void VOFA_Callback(uint8_t* buf) {
     case 0x20:
         if (raw_bits == 1) { 
             Pump_On();
+            fa_Off();
             g_system.status.pump_on = true;
             LOG_I(TAG, "VOFA: Pump ON");
         } else { 
             Pump_Off();
+            fa_On();
             g_system.status.pump_on = false;
             LOG_I(TAG, "VOFA: Pump OFF");
         }

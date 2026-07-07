@@ -12,4 +12,13 @@ void Pump_On(void);
 // 关闭气泵 (PB10 拉低)
 void Pump_Off(void);
 
+// 初始化气阀引脚
+void fa_Init(void);
+
+// 开启气泵 (PE15 拉高)
+void fa_On(void);
+
+// 关闭气泵 (PE15 拉低)
+void fa_Off(void);
+
 #endif // PUMP_H
