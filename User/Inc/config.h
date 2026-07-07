@@ -35,7 +35,7 @@
 // 2. 然后Y方向收回100mm，同时抬升50mm
 // 3. 最后抬升到PICK_SAFE_LIFT_HEIGHT_MM
 
-#define PUMP_ON_DELAY_MS            4000     // 气泵开启后真空压力建立等待时间
+#define PUMP_ON_DELAY_MS            2000     // 气泵开启后真空压力建立等待时间
 #define PUMP_OFF_DELAY_MS           300     // 放置前等待时间
 #define RELEASE_LIFT_DELAY_MS       500     // 放置后抬升前等待，确认物体稳固落地了，机械臂再离开
 

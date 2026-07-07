@@ -255,74 +255,6 @@ int Motion_MoveToXYZ_SmallArm(float x, float y, float z, float pitch)
     return 0;
 }
 
-//--------------------------------------------------------------
-
-/**
- * @brief 笛卡尔空间 + 五次多项式平滑移动 (直线轨迹，S型速度)
- * @param end_x, end_y, end_z 目标 XYZ 坐标 (mm)
- * @param duration_s          期望到达的时间 (秒)
- */
-int Motion_MoveStraightSmooth(float end_x, float end_y, float end_z, float duration_s)
-{
-    // 1. 获取当前机械臂物理起点
-    float start_x = current_arm_x;
-    float start_y = current_arm_y;
-    float start_z = current_arm_z;
-
-    // 2. 设定控制周期 (20ms = 50Hz刷新率，足够丝滑)
-    const uint32_t step_ms = 20;
-    int total_steps = (int)(duration_s * 1000.0f / step_ms);
-    if(total_steps < 1) total_steps = 1;
-
-    // 3. 开始插补循环
-    for(int i = 1; i <= total_steps; i++) {
-        float tau = (float)i / (float)total_steps;
-
-        // 五次多项式速度曲线 s(tau) = 10*tau^3 - 15*tau^4 + 6*tau^5
-        float tau3 = tau * tau * tau;
-        float tau4 = tau3 * tau;
-        float tau5 = tau4 * tau;
-        float s = 10.0f * tau3 - 15.0f * tau4 + 6.0f * tau5;
-
-        // 计算当前瞬间的目标坐标点
-        float cur_x = start_x + (end_x - start_x) * s;
-        float cur_y = start_y + (end_y - start_y) * s;
-        float cur_z = start_z + (end_z - start_z) * s;
-
-        JointAngles_t ik_result;
-        if (inverse_kinematics(cur_x, cur_y, cur_z, -90.0f, &ik_result) == 0) {
-
-            // 极限解除大然电机内部缓冲，把速度设为极大值 300，让电机服从我们的细分位置下发
-            #if STABILITY_ENABLED
-                StabilityCompensation_t stability = Motion_CalcStabilityCompensation();
-                #if (IMU_MOUNT_POSITION == IMU_ON_WRIST)
-                    float theta2_comp = ik_result.theta2 + stability.wrist_pitch_comp;
-                    float theta0_comp = ik_result.theta0 + stability.roll_comp * 0.8f;
-                    set_angle(ID_BASE,  theta0_comp,   30.0f, 30.0f, 1);
-                    set_angle(ID_BIG,   ik_result.theta1, 30.0f, 30.0f, 1);
-                    set_angle(ID_SMALL, -theta2_comp,   30.0f, 30.0f, 1);  // 注意：电机3角度取反
-                #endif
-            #else
-                set_angle(ID_BASE,  ik_result.theta0, 300.0f, 300.0f, 1);
-                set_angle(ID_BIG,   ik_result.theta1, 300.0f, 300.0f, 1);
-                set_angle(ID_SMALL, -ik_result.theta2, 300.0f, 300.0f, 1);  // 注意：电机3角度取反
-            #endif
-
-            // 更新记忆坐标
-            current_arm_x = cur_x;
-            current_arm_y = cur_y;
-            current_arm_z = cur_z;
-
-        } else {
-            return -1; // 运动学无解或超限，立刻中断
-        }
-
-        // 关键：把控制权交还给 FreeRTOS 系统，延时 20ms 等待电机转到位
-        osDelay(step_ms);
-    }
-
-    return 0;
-}
 
 // ---------------- Ruckig smooth joint motion ----------------
 
@@ -369,7 +301,7 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
     // 用户要求移除限位约束：这里不做关节角夹紧与越限拦截。
 
     // 50Hz 下发（和 Motion_MoveStraightSmooth 一致）
-    const uint32_t step_ms = 20;
+    const uint32_t step_ms = 15;
     const float dt_s = 0.02f;
 
     RuckigSmooth_Init(dt_s);
