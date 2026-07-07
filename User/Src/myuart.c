@@ -1,4 +1,4 @@
-#include "myuart.h"
+﻿#include "myuart.h"
 #include "types.h"
 #include "logger.h"
 #include "config.h"
@@ -13,6 +13,16 @@
 #include <stdlib.h>
 
 #define TAG "UART"
+
+/* UART4 正式联调协议长度。
+ * 新小电脑把“相机+动作协调”合到一个程序里，最终只接 G4 的 UART4。
+ * UART4 RX 同时接收：
+ *   1) AA 55 + x/y/z(float big-endian, 单位 cm) + checksum + 0D，共 16 字节；
+ *   2) AA 99 + cmd + param + checksum + 0D，共 6 字节。
+ * 中断里只做收包和拷贝，坐标转换、printf、状态切换都放到任务上下文执行。
+ */
+#define UART4_VISION_FRAME_LEN      16
+#define UART4_DOG_CMD_FRAME_LEN     6
 
 // 引用外部串口句柄
 extern UART_HandleTypeDef huart1;
@@ -78,6 +88,14 @@ volatile uint8_t g_pending_dog_cmd_id = 0;
 volatile uint8_t g_pending_dog_cmd_param = 0;
 static volatile uint8_t g_pending_vision_frame[19];
 static volatile uint8_t g_pending_vision_frame_ready = 0;
+
+/* UART4 新 16 字节坐标帧的 pending 缓冲。
+ * UART4 接收中断只负责把完整 AA55 帧拷贝到这里并置位；
+ * StateMachine_Run() 会定期调用 MyUART_HandlePendingVisionFrame()，
+ * 在任务态完成校验、float 解析、坐标转换和状态切换。
+ */
+static volatile uint8_t g_pending_uart4_vision_frame[UART4_VISION_FRAME_LEN];
+static volatile uint8_t g_pending_uart4_vision_frame_ready = 0;
 
 /* UART1/VOFA 自发自收测试开关：
  * 0 = 关闭，grab/put/retry 文本命令不会触发状态机
@@ -175,20 +193,22 @@ void MyUART_HandlePendingDogCmds(void) {
             printf("\r\n[USART-RX] Process pending [02] -> PLACE_REQUEST\r\n");
             if (g_system.sm.current_state == STATE_MOVE_TO_PLACE) {
                 if (param == 0x10) {
-                    /* 固定放置点版本：第一层直接使用 config.h 中的第一组坐标。 */
+                    /* 放第一层：小电脑必须把层数写在 param=0x10 中。 */
                     g_system.mission.place_layer = 1;
                     g_system.mission.place.x = FIXED_PLACE_LAYER1_X_MM;
                     g_system.mission.place.y = FIXED_PLACE_LAYER1_Y_MM;
                     g_system.mission.place.z = FIXED_PLACE_LAYER1_Z_MM;
                 } else if (param == 0x20) {
-                    /* 固定放置点版本：第二层直接使用 config.h 中的第二组坐标。 */
+                    /* 放第二层：小电脑必须把层数写在 param=0x20 中。 */
                     g_system.mission.place_layer = 2;
                     g_system.mission.place.x = FIXED_PLACE_LAYER2_X_MM;
                     g_system.mission.place.y = FIXED_PLACE_LAYER2_Y_MM;
                     g_system.mission.place.z = FIXED_PLACE_LAYER2_Z_MM;
+                } else if (param == 0x00) {
+                    printf("[USART-RX] 拒绝释放：AA99 02 缺少层数参数。请小电脑发送 AA 99 02 10 55 0D(一层) 或 AA 99 02 20 65 0D(二层)。\r\n");
+                    break;
                 } else {
-                    printf("[USART-RX] 警告：放置指令参数非法 param=0x%02X，应为 0x10(一层) 或 0x20(二层)，拒绝释放！\r\n",
-                           param);
+                    printf("[USART-RX] 拒绝释放：放置指令 param=0x%02X 非法，应为 0x10(一层) 或 0x20(二层)。\r\n", param);
                     break;
                 }
 
@@ -199,17 +219,15 @@ void MyUART_HandlePendingDogCmds(void) {
                        g_system.mission.place.y,
                        g_system.mission.place.z);
             } else {
-                printf("[USART-RX] 警告：当前不在悬停等待状态，拒绝释放！\r\n");
+                printf("[USART-RX] 警告：当前不在抓取后悬停等待状态，拒绝释放。current_state=%s\r\n",
+                       StateMachine_GetStateName(g_system.sm.current_state));
             }
             break;
         case 0x05:
-            printf("\r\n[USART-RX] Process pending [05] -> RESET\r\n");
-            if (g_system.sm.current_state == STATE_ERROR || g_system.sm.current_state == STATE_IDLE) {
-                StateMachine_Reset(true);
-                printf("[USART-RX] 状态机已复位，请重新发送坐标和抓取指令。\r\n");
-            } else {
-                printf("[USART-RX] 警告：当前不在可复位状态。\r\n");
-            }
+            printf("\r\n[USART-RX] 收到外部 retry/reset 指令 [05]，但该指令已废弃。\r\n");
+            printf("[USART-RX] 请小电脑不要发送 retry；坐标过远或抬升 IK failed 时，机械臂会自动向原点回收 %.1fmm 并最多重试 %u 次。\r\n",
+                   PICK_IK_RETRY_PULLBACK_MM,
+                   (unsigned int)PICK_IK_RETRY_MAX_COUNT);
             break;
         default:
             printf("[USART-RX] 警告：收到未知待处理指令 [0x%02X]\r\n", cmd);
@@ -497,29 +515,105 @@ void DogCmd_Callback(uint8_t* buf) {
 }
 
 /* Forward declaration for vision frame handling used by USART2 parser */
+void Vision16_Callback(uint8_t* buf) {
+    uint8_t checksum = 0;
+    for (int i = 0; i < UART4_VISION_FRAME_LEN - 2; i++) {
+        checksum += buf[i];
+    }
+
+    if (buf[UART4_VISION_FRAME_LEN - 1] != 0x0D) {
+        LOG_W(TAG, "UART4 Vision16: tail error! recv=0x%02X", buf[UART4_VISION_FRAME_LEN - 1]);
+        return;
+    }
+    if (checksum != buf[UART4_VISION_FRAME_LEN - 2]) {
+        LOG_W(TAG, "UART4 Vision16: Checksum error! calc=0x%02X recv=0x%02X", checksum, buf[UART4_VISION_FRAME_LEN - 2]);
+        return;
+    }
+
+    /* 新协议：AA 55 后面直接跟 3 个 float32 大端数，单位 cm。
+     * 帧结构：AA 55 <x BE> <y BE> <z BE> checksum 0D，共 16 字节。
+     */
+    float cam_x = bytes_to_float_big_endian(&buf[2]);
+    float cam_y = bytes_to_float_big_endian(&buf[6]);
+    float cam_z = bytes_to_float_big_endian(&buf[10]);
+
+    g_system.camera.raw.x = cam_x;
+    g_system.camera.raw.y = cam_y;
+    g_system.camera.raw.z = cam_z;
+    g_system.camera.timestamp = osKernelGetTickCount();
+    g_system.camera.valid = true;
+
+    float arm_x, arm_y, arm_z;
+    Calculate_CameraToArm(cam_x, cam_y, cam_z, &arm_x, &arm_y, &arm_z);
+
+    g_system.camera.converted.x = arm_x;
+    g_system.camera.converted.y = arm_y;
+    g_system.camera.converted.z = arm_z;
+    SelfLoopback_UpdateLatestBoxCoordinate(arm_x, arm_y, arm_z);
+
+    printf("\r\n[Vision-UART4] 收到新16字节坐标帧: Cam(%.1f, %.1f, %.1f)cm\r\n",
+           cam_x, cam_y, cam_z);
+    printf("[Vision-UART4] 转换后目标: Arm(%.1f, %.1f, %.1f)mm\r\n",
+           arm_x, arm_y, arm_z);
+
+    if (g_system.sm.current_state == STATE_IDLE) {
+        if (g_system.work_mode == WORK_MODE_FOLLOW) {
+            g_system.arm_target.target.x = arm_x;
+            g_system.arm_target.target.y = arm_y;
+            g_system.arm_target.target.z = arm_z;
+            g_system.arm_target.timestamp = osKernelGetTickCount();
+            LOG_D(TAG, "Follow mode: UART4 vision target updated");
+        } else if (g_system.work_mode == WORK_MODE_AUTO) {
+            /* 新小电脑流程：狗到抓取点后只发送一帧最新 AA55 坐标。
+             * 因此 UART4 合法坐标帧本身就是抓取触发，不再等待额外 START_GRAB。
+             */
+            g_system.mission.box.x = arm_x;
+            g_system.mission.box.y = arm_y;
+            g_system.mission.box.z = arm_z;
+            g_system.mission.grab_waiting_next_vision = false;
+            g_system.mission.pick_ik_retry_count = 0;
+
+            printf("[Vision-UART4] 坐标帧直接触发抓取: box=(%.1f, %.1f, %.1f)\r\n",
+                   g_system.mission.box.x,
+                   g_system.mission.box.y,
+                   g_system.mission.box.z);
+            StateMachine_Transition(STATE_MOVE_TO_BOX1);
+        }
+    } else {
+        printf("[Vision-UART4] 机械臂忙，已缓存相机坐标但不打断当前动作。current_state=%s\r\n",
+               StateMachine_GetStateName(g_system.sm.current_state));
+    }
+}
+
 void Vision_Callback(uint8_t* buf);
 
 void MyUART_HandlePendingVisionFrame(void) {
-    uint8_t frame[19];
-
-    if (!g_pending_vision_frame_ready) {
-        return;
-    }
+    uint8_t old_frame[19];
+    uint8_t uart4_frame[UART4_VISION_FRAME_LEN];
+    bool has_old_frame = false;
+    bool has_uart4_frame = false;
 
     taskENTER_CRITICAL();
     if (g_pending_vision_frame_ready) {
-        memcpy(frame, (const void*)g_pending_vision_frame, sizeof(frame));
+        memcpy(old_frame, (const void*)g_pending_vision_frame, sizeof(old_frame));
         g_pending_vision_frame_ready = 0;
-    } else {
-        taskEXIT_CRITICAL();
-        return;
+        has_old_frame = true;
+    }
+    if (g_pending_uart4_vision_frame_ready) {
+        memcpy(uart4_frame, (const void*)g_pending_uart4_vision_frame, sizeof(uart4_frame));
+        g_pending_uart4_vision_frame_ready = 0;
+        has_uart4_frame = true;
     }
     taskEXIT_CRITICAL();
 
-    Vision_Callback(frame);
+    /* 旧 UART2 19 字节坐标帧仍保留为备用；正式联调优先使用 UART4 新 16 字节坐标帧。 */
+    if (has_old_frame) {
+        Vision_Callback(old_frame);
+    }
+    if (has_uart4_frame) {
+        Vision16_Callback(uart4_frame);
+    }
 }
-
-/* 新增：USART2 专属双协议解析器 */
 void USART2_RxParser(uint8_t byte) {
     static uint8_t rx_buf[25];
     static uint8_t state = 0;          // 0: 寻找帧头1, 1: 确认帧头2, 2: 接收内容
@@ -580,7 +674,7 @@ void USART2_RxParser(uint8_t byte) {
     }
 }
 
-static void parse_binary_dog_frame(uint8_t byte, const char* tag) {
+void parse_binary_dog_frame(uint8_t byte, const char* tag) {
     static uint8_t rx[6];
     static uint8_t st = 0; // 0: wait 0xAA, 1: wait 0x99, 2: collect payload
     static uint8_t idx = 0;
@@ -624,16 +718,76 @@ static void parse_binary_dog_frame(uint8_t byte, const char* tag) {
     }
 }
 
-/* 新增：USART4 仅处理 6 字节二进制指令 (AA 99 .. 0D) */
+/* UART4 正式联调接收入口：同时处理 AA55 新 16 字节坐标帧和 AA99 6 字节动作指令帧。 */
 void USART4_RxParser(uint8_t byte) {
-    parse_binary_dog_frame(byte, "USART4-RX");
+    static uint8_t rx[UART4_VISION_FRAME_LEN];
+    static uint8_t state = 0;      /* 0: 等 AA, 1: 判断第二帧头, 2: 收完整帧 */
+    static uint8_t index = 0;
+    static uint8_t frame_len = 0;
+
+    if (state == 0) {
+        if (byte == 0xAA) {
+            rx[0] = byte;
+            index = 1;
+            state = 1;
+        }
+        return;
+    }
+
+    if (state == 1) {
+        rx[index++] = byte;
+        if (byte == 0x55) {
+            frame_len = UART4_VISION_FRAME_LEN;
+            state = 2;
+        } else if (byte == 0x99) {
+            frame_len = UART4_DOG_CMD_FRAME_LEN;
+            state = 2;
+        } else if (byte == 0xAA) {
+            rx[0] = 0xAA;
+            index = 1;
+            state = 1;
+        } else {
+            state = 0;
+            index = 0;
+            frame_len = 0;
+        }
+        return;
+    }
+
+    rx[index++] = byte;
+    if (index < frame_len) {
+        return;
+    }
+
+    if (rx[frame_len - 1] != 0x0D) {
+        printf("[UART4-RX] frame tail error: head=AA %02X tail=0x%02X, drop.\r\n",
+               rx[1], rx[frame_len - 1]);
+    } else {
+        uint8_t checksum = 0;
+        for (uint8_t i = 0; i < frame_len - 2; i++) {
+            checksum += rx[i];
+        }
+
+        if (checksum != rx[frame_len - 2]) {
+            printf("[UART4-RX] checksum error: head=AA %02X calc=0x%02X recv=0x%02X, drop.\r\n",
+                   rx[1], checksum, rx[frame_len - 2]);
+        } else if (rx[1] == 0x55) {
+            /* 新 16 字节坐标帧：中断里只缓存，任务态再解析 float 和触发抓取。 */
+            memcpy((void*)g_pending_uart4_vision_frame, rx, UART4_VISION_FRAME_LEN);
+            g_pending_uart4_vision_frame_ready = 1;
+        } else if (rx[1] == 0x99) {
+            /* 6 字节动作指令：只缓存 cmd/param，任务态处理状态机。 */
+            DogCmd_Callback(rx);
+        }
+    }
+
+    state = 0;
+    index = 0;
+    frame_len = 0;
 }
 
-/* 新增：USART1 也能处理 DOG 二进制指令，用于在 VOFA 端口上自发自收测试 */
 /* USART1 文本命令解析入口。
- * VOFA 底部输入栏发送的 help/self/grab/put/vision 等都是 ASCII 文本，
- * 这些字节不会以 0xFF 或 0xAA 开头，因此不能走 VOFA/DOG 二进制帧解析。
- * 这里把普通可打印字符缓存起来，遇到 \r 或 \n 后再交给 parse_text_command()。
+ * UART1 只保留 VOFA/串口助手自测命令，不再作为正式二进制动作入口。
  */
 static void USART1_TextParser(uint8_t byte) {
     if (byte == '\r' || byte == '\n') {
