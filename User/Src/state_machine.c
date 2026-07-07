@@ -573,6 +573,32 @@ ERROR_HANDLER:
  * @note 分步回到初始位置：先转底座到0°，再收大小臂
  */
 void State_LiftBox(void) {
+    /* 抓取后的等待姿态不再回到正前方。
+     * 旧逻辑会先把底盘转到 0 度，再回到 (235, 0, 240)。
+     * 现在直接移动到 config.h 的 CARRY_HOVER_* 侧边悬空点，
+     * 便于狗移动时让箱子停在机械臂一侧。
+     */
+    printf("\r\n--- 阶段3: 移动到侧边携带悬空点 ---\r\n");
+    printf("→ 携带悬空点 target=(%.1f, %.1f, %.1f)\r\n",
+           CARRY_HOVER_X_MM,
+           CARRY_HOVER_Y_MM,
+           CARRY_HOVER_Z_MM);
+
+    int carry_ret = Motion_MoveToXYZ_RuckigSmooth(CARRY_HOVER_X_MM,
+                                                  CARRY_HOVER_Y_MM,
+                                                  CARRY_HOVER_Z_MM,
+                                                  PICK_PITCH_DEG,
+                                                  CARRY_HOVER_DURATION_S);
+    if (carry_ret == 0) {
+        printf("✓ 已到达侧边携带悬空点，等待放置指令\r\n");
+        StateMachine_Transition(STATE_MOVE_TO_PLACE);
+    } else {
+        printf("[错误] 移动到侧边携带悬空点失败 ret=%d\r\n", carry_ret);
+        UART2_Report_OutOfLimit();
+        StateMachine_Reset(false);
+    }
+    return;
+
     static uint8_t step = 0;
     static uint32_t polling_timer = 0;
 
