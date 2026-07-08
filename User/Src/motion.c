@@ -1,4 +1,4 @@
-#include "motion.h"
+﻿#include "motion.h"
 #include "calculate.h"
 #include "DrEmpower_can.h"
 #include "servo.h"
@@ -30,6 +30,16 @@ extern volatile uint32_t g_can1_tx_fail_count;
 extern volatile uint32_t g_can1_tx_full_count;
 extern volatile uint32_t g_can1_rx_count;
 volatile uint8_t motion_stream_active = 0;
+
+/* Ruckig 细节日志开关。
+ * 默认 DEBUG_MOTION_RUCKIG_VERBOSE=0：关闭每步角度、首帧 CAN、osDelay 前后等高频日志，避免串口刷屏影响动作。
+ * 出现 IK failed、Ruckig start failed、step failed、timeout 时，仍会用 [Motion-ERR] 打印关键错误。
+ */
+#if DEBUG_MOTION_RUCKIG_VERBOSE
+#define RUCKIG_LOG(...) printf(__VA_ARGS__)
+#else
+#define RUCKIG_LOG(...) do { } while (0)
+#endif
 
 // 坐标记忆
 float current_arm_x = 235.0f;
@@ -268,12 +278,17 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
     (void)duration_hint_s; // 目前不强制 duration（Ruckig 会给时间最优 jerk-limited 轨迹）
     const float z_cmd = z + MOTION_Z_CALIB_BIAS_MM;
 
-    printf("[Ruckig] enter target=(%.1f, %.1f, %.1f) pitch=%.1f z_cmd=%.1f\r\n",
+    RUCKIG_LOG("[Ruckig] enter target=(%.1f, %.1f, %.1f) pitch=%.1f z_cmd=%.1f\r\n",
            x, y, z, pitch, z_cmd);
 
     JointAngles_t ik_result;
     if (inverse_kinematics(x, y, z_cmd, pitch, &ik_result) != 0) {
-        printf("[Ruckig] IK failed\r\n");
+        float planar_r = sqrtf(x * x + y * y);
+        float target_dist = sqrtf(planar_r * planar_r + z_cmd * z_cmd);
+        printf("[Motion-ERR] IK failed: target=(%.1f, %.1f, %.1f) z_cmd=%.1f pitch=%.1f r_xy=%.1f dist=%.1f\r\n",
+               x, y, z, z_cmd, pitch, planar_r, target_dist);
+        printf("[Motion-ERR] 说明：请重点看上一行附近的 [IK超限]/[限位]，那里会指出腕部距离或关节角具体哪里超限。\r\n");
+        RUCKIG_LOG("[Ruckig] IK failed\r\n");
         return -11; // IK 无解
     }
 
@@ -307,12 +322,14 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
     RuckigSmooth_Init(dt_s);
     const int start_ret = RuckigSmooth_Start(q0, qT);
     if (start_ret != 0) {
-        printf("[Ruckig] start failed ret=%d q0=(%.2f, %.2f, %.2f) qT=(%.2f, %.2f, %.2f)\r\n",
+        printf("[Motion-ERR] Ruckig start failed ret=%d target=(%.1f, %.1f, %.1f) q0=(%.2f, %.2f, %.2f) qT=(%.2f, %.2f, %.2f)\r\n",
+               start_ret, x, y, z, q0[0], q0[1], q0[2], qT[0], qT[1], qT[2]);
+        RUCKIG_LOG("[Ruckig] start failed ret=%d q0=(%.2f, %.2f, %.2f) qT=(%.2f, %.2f, %.2f)\r\n",
                start_ret, q0[0], q0[1], q0[2], qT[0], qT[1], qT[2]);
         return (-200 + start_ret); // -21x / -22x 保留底层错误码
     }
 
-    printf("[Ruckig] start ok q0=(%.2f, %.2f, %.2f) qT=(%.2f, %.2f, %.2f)\r\n",
+    RUCKIG_LOG("[Ruckig] start ok q0=(%.2f, %.2f, %.2f) qT=(%.2f, %.2f, %.2f)\r\n",
            q0[0], q0[1], q0[2], qT[0], qT[1], qT[2]);
 
     float q_cmd[3] = {q0[0], q0[1], q0[2]};
@@ -330,7 +347,7 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
     while (1) {
         const int st = RuckigSmooth_Step(q_cmd);
         if (loop_count == 0) {
-            printf("[Ruckig] first step st=%d q=(%.2f, %.2f, %.2f)\r\n",
+            RUCKIG_LOG("[Ruckig] first step st=%d q=(%.2f, %.2f, %.2f)\r\n",
                    st, q_cmd[0], q_cmd[1], q_cmd[2]);
         }
 
@@ -341,7 +358,7 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
         //osDelay(1);
         set_angle(ID_SMALL, -q_cmd[2], 0.0f, tracking_bandwidth, 0);  // 注意：电机3角度取反
         if (loop_count == 0) {
-            printf("[Ruckig] first CAN batch sent\r\n");
+            RUCKIG_LOG("[Ruckig] first CAN batch sent\r\n");
         }
         
         // 【调试模式】每1秒打印当前状态
@@ -358,7 +375,7 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
             float angle_diff = fabsf(q_cmd[2] - q_cmd[1]);
             float arm_angle_inner = 180.0f - angle_diff;
             
-            printf("[%.1fs] 电机角: Th0=%.1f° Th1=%.1f° Th2=%.1f° | 大臂角=%.1f° 小臂角=%.1f° 夹角=%.1f° | 末端: X=%.1f Y=%.1f Z=%.1f\r\n",
+            RUCKIG_LOG("[%.1fs] 电机角: Th0=%.1f° Th1=%.1f° Th2=%.1f° | 大臂角=%.1f° 小臂角=%.1f° 夹角=%.1f° | 末端: X=%.1f Y=%.1f Z=%.1f\r\n",
                    (float)loop_count * dt_s,
                    q_cmd[0], q_cmd[1], q_cmd[2],
                    q_cmd[1], q_cmd[2], arm_angle_inner,
@@ -376,18 +393,21 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
             break;
         }
         if (st < 0) {
-            printf("[Ruckig] step failed st=%d loop=%lu\r\n", st, (unsigned long)loop_count);
+            printf("[Motion-ERR] Ruckig step failed: target=(%.1f, %.1f, %.1f) st=%d loop=%lu\r\n",
+                   x, y, z, st, (unsigned long)loop_count);
+            RUCKIG_LOG("[Ruckig] step failed st=%d loop=%lu\r\n", st, (unsigned long)loop_count);
             motion_stream_active = 0;
             return (-300 + st); // -32x 保留底层错误码
         }
         if (++loop_count >= max_loop_count) {
-            printf("[Ruckig] timeout loop=%lu\r\n", (unsigned long)loop_count);
+            printf("[Motion-ERR] Ruckig timeout: target=(%.1f, %.1f, %.1f) loop=%lu\r\n",
+                   x, y, z, (unsigned long)loop_count);
             motion_stream_active = 0;
             return -401; // 超时保护，避免卡死
         }
 
         if (loop_count == 1) {
-            printf("[Ruckig] before osDelay tick=%lu stack=%lu can_tx_full=%lu can_tx_fail=%lu can_rx=%lu\r\n",
+            RUCKIG_LOG("[Ruckig] before osDelay tick=%lu stack=%lu can_tx_full=%lu can_tx_fail=%lu can_rx=%lu\r\n",
                    (unsigned long)osKernelGetTickCount(),
                    (unsigned long)uxTaskGetStackHighWaterMark(NULL),
                    (unsigned long)g_can1_tx_full_count,
@@ -398,7 +418,7 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
         osDelay(step_ms);
 
         if (loop_count == 1) {
-            printf("[Ruckig] after osDelay tick=%lu stack=%lu can_tx_full=%lu can_tx_fail=%lu can_rx=%lu\r\n",
+            RUCKIG_LOG("[Ruckig] after osDelay tick=%lu stack=%lu can_tx_full=%lu can_tx_fail=%lu can_rx=%lu\r\n",
                    (unsigned long)osKernelGetTickCount(),
                    (unsigned long)uxTaskGetStackHighWaterMark(NULL),
                    (unsigned long)g_can1_tx_full_count,

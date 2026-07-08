@@ -1,4 +1,4 @@
-/**************************************************
+﻿/**************************************************
 大然机器人-智能一体化关节函数库
 
 适用平台：STM32平台
@@ -12,6 +12,7 @@
 #include "stm32g4xx.h"
 #include <stdio.h>
 #include "fdcan.h"
+#include "config.h"
 
 #define ENABLE_INPUT_VALIDITY_CHECK 1   /* 输入合法性检查。为 0 时不编译空指针判断等检查，可减小程序体积、加快处理速度。 */
 
@@ -20,7 +21,9 @@
  * 如果这里每次都 printf，会把串口和 CPU 占满，直接造成机械臂动作卡顿。
  * 现场默认关闭；需要排查 CAN 帧内容时临时改为 1。
  */
-#define DREMPOWER_CAN_VERBOSE 0
+#ifndef DREMPOWER_CAN_VERBOSE
+#define DREMPOWER_CAN_VERBOSE DEBUG_CAN_VERBOSE
+#endif
 
 #define SERVO_MALLOC(size) malloc(size) /* 如果使用了操作系统，需要将这个函数换成操作系统对应的函数 */
 #define SERVO_FREE(ptr) free(ptr)       /* 如果使用了操作系统，需要将这个函数换成操作系统对应的函数 */

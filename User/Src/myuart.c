@@ -146,15 +146,14 @@ void MyUART_HandlePendingDogCmds(void) {
 
     if (cmd == 0) return;
 
-    printf("\r\n[USART-RX] HandlePendingDogCmds() cmd=0x%02X param=0x%02X current_state=%s camera_valid=%d raw=(%.1f,%.1f,%.1f) converted=(%.1f,%.1f,%.1f) mission_box=(%.1f,%.1f,%.1f)\r\n",
+    /* 简洁联调日志：这里只打印小电脑发来的指令、参数和当前状态。
+     * 以前这里会把 raw/converted/mission 全部展开，现场看日志时容易淹没真正关键的信息。
+     * 坐标详情由 [Vision-UART4] 打印；状态回传由 [UART4-TX] 打印。
+     */
+    printf("\r\n[CMD-RX] UART command: cmd=0x%02X param=0x%02X current_state=%s\r\n",
            cmd,
            param,
-           StateMachine_GetStateName(g_system.sm.current_state),
-           g_system.camera.valid,
-           g_system.camera.raw.x, g_system.camera.raw.y, g_system.camera.raw.z,
-           g_system.camera.converted.x, g_system.camera.converted.y, g_system.camera.converted.z,
-           g_system.mission.box.x, g_system.mission.box.y, g_system.mission.box.z);
-
+           StateMachine_GetStateName(g_system.sm.current_state));
     switch (cmd) {
         case 0x01:
             printf("\r\n[USART-RX] Process pending [01] -> ARM_GRAB_ON_NEXT_VISION\r\n");
@@ -562,19 +561,18 @@ void Vision16_Callback(uint8_t* buf) {
         if (g_system.work_mode != WORK_MODE_AUTO || g_system.sm.current_state != STATE_IDLE) {
             zero_coord_start_tick = 0;
             zero_coord_last_msg_tick = 0;
-            printf("\r\n[Vision-UART4] 收到 Cam(0,0,0)，但当前 state=%s/mode=%d，暂不启用预设坐标抓取。\r\n",
-                   StateMachine_GetStateName(g_system.sm.current_state),
-                   (int)g_system.work_mode);
+            /* 简洁日志模式：机械臂忙时收到全 0 坐标只重置等待计时，不额外打印，避免刷屏。 */
             return;
         }
 
         if (zero_coord_start_tick == 0) {
             zero_coord_start_tick = now;
             zero_coord_last_msg_tick = 0;
-            printf("\r\n[Vision-UART4] 检测到全 0 坐标，开始等待 %ums；若持续全 0，将使用预设箱子坐标抓取。\r\n",
-                   (unsigned int)VISION_ZERO_FALLBACK_DELAY_MS);
+            /* 收到全 0 坐标时只打印一个短标记，不换行。
+             * 这样能看见小电脑确实在发全 0，又不会把 VOFA/串口日志刷成很多行。
+             */
+            printf("[Z0 wait %ums] ", (unsigned int)VISION_ZERO_FALLBACK_DELAY_MS);
         }
-
         uint32_t elapsed = now - zero_coord_start_tick;
         if (elapsed >= VISION_ZERO_FALLBACK_DELAY_MS) {
             g_system.mission.box.x = SELF_TEST_BOX_X_MM;
@@ -593,9 +591,8 @@ void Vision16_Callback(uint8_t* buf) {
             zero_coord_last_msg_tick = 0;
             StateMachine_Transition(STATE_MOVE_TO_BOX1);
         } else if (zero_coord_last_msg_tick == 0 || (now - zero_coord_last_msg_tick) >= 500) {
-            printf("[Vision-UART4] 全 0 坐标等待中: %lums/%ums\r\n",
-                   (unsigned long)elapsed,
-                   (unsigned int)VISION_ZERO_FALLBACK_DELAY_MS);
+            /* 等待期间最多 500ms 打印一次短进度，同样不换行。 */
+            printf("Z0:%lums ", (unsigned long)elapsed);
             zero_coord_last_msg_tick = now;
         }
         return;
@@ -611,10 +608,8 @@ void Vision16_Callback(uint8_t* buf) {
     g_system.camera.converted.z = arm_z;
     SelfLoopback_UpdateLatestBoxCoordinate(arm_x, arm_y, arm_z);
 
-    printf("\r\n[Vision-UART4] 收到新16字节坐标帧: Cam(%.1f, %.1f, %.1f)cm\r\n",
-           cam_x, cam_y, cam_z);
-    printf("[Vision-UART4] 转换后目标: Arm(%.1f, %.1f, %.1f)mm\r\n",
-           arm_x, arm_y, arm_z);
+
+    printf ("[Vision-UART4] Cam (%.1f,%.1f,%.1f) cm → Arm (%.1f,%.1f,%.1f) mm\r\n", cam_x, cam_y, cam_z, arm_x, arm_y, arm_z);
 
     if (g_system.sm.current_state == STATE_IDLE) {
         if (g_system.work_mode == WORK_MODE_FOLLOW) {
@@ -640,7 +635,7 @@ void Vision16_Callback(uint8_t* buf) {
             StateMachine_Transition(STATE_MOVE_TO_BOX1);
         }
     } else {
-        printf("[Vision-UART4] 机械臂忙，已缓存相机坐标但不打断当前动作。current_state=%s\r\n",
+        printf("[Vision-UART4] 机械臂忙，已缓存相机坐标但不打断当前动作。current_state=%s",
                StateMachine_GetStateName(g_system.sm.current_state));
     }
 }
@@ -1019,6 +1014,7 @@ void VOFA_Callback(uint8_t* buf) {
             g_system.status.pump_on = true;
             LOG_I(TAG, "VOFA: Pump ON");
         } else { 
+            Pump_Off();
             Pump_Off();
             fa_On();
             g_system.status.pump_on = false;

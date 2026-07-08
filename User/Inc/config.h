@@ -35,7 +35,7 @@
 // 2. 然后Y方向收回100mm，同时抬升50mm
 // 3. 最后抬升到PICK_SAFE_LIFT_HEIGHT_MM
 
-#define PUMP_ON_DELAY_MS            2000     // 气泵开启后真空压力建立等待时间
+#define PUMP_ON_DELAY_MS            3400     // 气泵开启后真空压力建立等待时间
 #define PUMP_OFF_DELAY_MS           300     // 放置前等待时间
 #define RELEASE_LIFT_DELAY_MS       500     // 放置后抬升前等待，确认物体稳固落地了，机械臂再离开
 
@@ -130,6 +130,19 @@
 /* ========== 调试开关 ========== */
 #define DEBUG_PRINT_POSITION        1       // 打印位置信息
 #define DEBUG_PRINT_STATE           1       // 打印状态转换
+
+/* ========== 联调日志开关 ==========
+ * 目标：串口日志只保留机械臂和小电脑联调时真正需要看的内容。
+ * 默认只打印：
+ *   1) UART4 收到/发送的关键指令状态；
+ *   2) 收到的相机坐标、转换后的机械臂坐标；
+ *   3) 状态机关键阶段和即将前往的目标坐标；
+ *   4) 运动失败、IK 超限、关节限位等错误原因。
+ * 底层 Ruckig 每步、电机 CAN 每帧这类高频日志默认关闭，避免拖慢机械臂动作。
+ */
+#define DEBUG_STATE_VERBOSE          0       // 1=打印状态机内部 step 细节；0=只打印关键阶段
+#define DEBUG_MOTION_RUCKIG_VERBOSE  0       // 1=打印 Ruckig 每步/首步/osDelay 细节；0=只打印目标和错误
+#define DEBUG_CAN_VERBOSE            0       // 1=打印大然 CAN 每帧发包；0=关闭高频 CAN 日志
 
 /* ========== UART1 self-loopback test parameters ========== */
 #define SELF_LOOPBACK_MODE_DEFAULT  0
