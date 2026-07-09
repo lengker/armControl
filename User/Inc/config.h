@@ -69,7 +69,7 @@
  */
 #define CARRY_HOVER_X_MM            0.0f
 #define CARRY_HOVER_Y_MM            -350.0f
-#define CARRY_HOVER_Z_MM            240.0f
+#define CARRY_HOVER_Z_MM            260.0f
 #define CARRY_HOVER_DURATION_S      2.0f //这个参数其实不起作用，不管
 
 /* ========== 调试打印参数 ========== */
@@ -111,13 +111,13 @@
  * put 2 / UART4 0x02 param=0x20 使用第二组固定放置坐标。
  * 下面两组初始值都先设为 (500, 0, 0)，现场只需要改这里即可。
  */
-#define FIXED_PLACE_LAYER1_X_MM     520.0f
+#define FIXED_PLACE_LAYER1_X_MM     500.0f
 #define FIXED_PLACE_LAYER1_Y_MM     0.0f
-#define FIXED_PLACE_LAYER1_Z_MM     0.0f
+#define FIXED_PLACE_LAYER1_Z_MM     -110.0f
 
 #define FIXED_PLACE_LAYER2_X_MM     500.0f
 #define FIXED_PLACE_LAYER2_Y_MM     0.0f
-#define FIXED_PLACE_LAYER2_Z_MM     80.0f
+#define FIXED_PLACE_LAYER2_Z_MM     100.0f
 
 /* 放置前的正前方过渡点。
  * 抓取完成后箱子先悬空在抓取侧；收到 put 后，机械臂先在这个 Z 高度转到正前方，
@@ -125,7 +125,7 @@
  */
 #define FIXED_PLACE_FRONT_X_MM      350.0f
 #define FIXED_PLACE_FRONT_Y_MM      0.0f
-#define FIXED_PLACE_FRONT_Z_MM      150.0f
+#define FIXED_PLACE_FRONT_Z_MM      190.0f
 
 /* 兼容旧代码：没有明确指定层数时，默认按第一层放置。 */
 #define PLACE_POINT_Z_MM            PLACE_LAYER1_Z_MM

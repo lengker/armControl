@@ -178,7 +178,7 @@ void StartCalculationTask(void *argument)
 void StartPickAndPlace(void *argument)
 {
   /* USER CODE BEGIN StartPickAndPlace */
-  LOG_I(TAG, "=== System Initializing ===");
+  LOG_I(TAG, "=== System Initializing 正前方悬停===");
   
   // 【安全】立即强制关闭气泵
   Pump_Off();

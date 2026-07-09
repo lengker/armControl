@@ -551,7 +551,7 @@ void State_GrabBox(void) {
                 printf("✓ 箱子已抬升到安全高度\r\n");
                 UART4_Report_Grasped(); // 汇报已经抓到，狗可以走了
                 step = 0;
-                StateMachine_Transition(STATE_MOVE_TO_PLACE);
+                StateMachine_Transition(STATE_LIFT_BOX1);
             } else {
                 if (TryPullBackBoxForIkRetry(step, ret)) {
                     Pump_Off();
@@ -583,90 +583,42 @@ ERROR_HANDLER:
  * @note 分步回到初始位置：先转底座到0°，再收大小臂
  */
 void State_LiftBox(void) {
-    /* 抓取后的等待姿态不再回到正前方。
-     * 旧逻辑会先把底盘转到 0 度，再回到 (235, 0, 240)。
-     * 现在直接移动到 config.h 的 CARRY_HOVER_* 侧边悬空点，
-     * 便于狗移动时让箱子停在机械臂一侧。
-     */
-    printf("\r\n--- 阶段3: 移动到侧边携带悬空点 ---\r\n");
-    printf("→ 携带悬空点 target=(%.1f, %.1f, %.1f)\r\n",
-           CARRY_HOVER_X_MM,
-           CARRY_HOVER_Y_MM,
-           CARRY_HOVER_Z_MM);
-
-    int carry_ret = Motion_MoveToXYZ_RuckigSmooth(CARRY_HOVER_X_MM,
-                                                  CARRY_HOVER_Y_MM,
-                                                  CARRY_HOVER_Z_MM,
-                                                  PICK_PITCH_DEG,
-                                                  CARRY_HOVER_DURATION_S);
-    if (carry_ret == 0) {
-        printf("✓ 已到达侧边携带悬空点，等待放置指令\r\n");
-        StateMachine_Transition(STATE_MOVE_TO_PLACE);
-    } else {
-        printf("[错误] 移动到侧边携带悬空点失败 ret=%d\r\n", carry_ret);
-        UART4_Report_OutOfLimit();
-        StateMachine_Reset(false);
-    }
-    return;
-
     static uint8_t step = 0;
     static uint32_t polling_timer = 0;
-
     bool run_next = true;
-
     while (run_next) {
         run_next = false;
-
         switch (step) {
         case 0:
-            printf("\r\n--- 阶段3: 回零 ---\r\n");
-            printf("→ 转底座至0°\r\n");
-
-            // 使用大然库的梯形轨迹模式(mode=1)直接发送角度，60是速度，50是加速度
-            set_angle(ID_BASE, 0.0f, 60.0f, 50.0f, 1);
-            polling_timer = osKernelGetTickCount();
-
-            step++;
-            g_system.sm.state_enter_time = osKernelGetTickCount();
-            break; // 发送完指令，交出 CPU 等待硬件反馈到位
-
-        case 1:
-            // 降低CAN查询频率，每20ms查询一次真实角度，防止堵塞总线
-            if (osKernelGetTickCount() - polling_timer >= 20) {
-                polling_timer = osKernelGetTickCount();
-
-                // 【硬件判断到位】判断底座是否到达0度(误差1度)
-                if (Check_Motor_Arrived(ID_BASE, 0.0f, 1.0f)) {
-                    printf("✓ 底座到位\r\n");
-
-                    // 因为只转了底座，需要更新当前坐标
-                    current_joint_0 = 0.0f;
-                    forward_kinematics_default(current_joint_0, current_joint_1, current_joint_2, 0,
-                                              &current_arm_x, &current_arm_y, &current_arm_z);
-                    step++;
-                    run_next = true; // 【瞬间接续】底座刚转到位，大小臂立刻开始回收！
-                    g_system.sm.state_enter_time = osKernelGetTickCount();
-                }
-            }
-            break;
-
-        case 2:
-            printf("→ 收臂回初始点\r\n");
-            // 为了平滑不撞机，使用 Ruckig 走直线回零，而不是生硬发角度
-            int ret = Motion_MoveToXYZ_RuckigSmooth(235.0f, 0.0f, 240.0f, PICK_PITCH_DEG, 0);
-            if (ret == 0) {
-                printf("✓ 已回零\r\n");
-                step = 0;
-                StateMachine_Transition(STATE_MOVE_TO_PLACE);
-            } else {
-                printf("[错误] 回零失败\r\n");
+            // ========== 迁移过来：原 MoveToPlace step1 移动到正前方过渡点 ==========
+            printf("\r\n--- 阶段3续：前往正前方过渡点 ---\r\n");
+            printf("→ 正前方过渡点 front=(%.1f, %.1f, %.1f)\r\n",
+                   FIXED_PLACE_FRONT_X_MM,
+                   FIXED_PLACE_FRONT_Y_MM,
+                   FIXED_PLACE_FRONT_Z_MM);
+            int ret = Motion_MoveToXYZ_RuckigSmooth(FIXED_PLACE_FRONT_X_MM,
+                                                    FIXED_PLACE_FRONT_Y_MM,
+                                                    FIXED_PLACE_FRONT_Z_MM,
+                                                    PICK_PITCH_DEG,
+                                                    MOTION_PLACE_DURATION_S);
+            if (ret != 0) {
+                printf("[错误] Lift内前往正前方过渡点失败, ret=%d\r\n", ret);
                 UART4_Report_OutOfLimit();
                 step = 0;
+                Pump_Off();
+                fa_On();
                 StateMachine_Reset(false);
+                return;
             }
+            printf("✓ Lift阶段已完成移动到正前方过渡点\r\n");
+            step = 0;
+            // 全部Lift流程走完，进入放置等待状态
+            StateMachine_Transition(STATE_MOVE_TO_PLACE);
             break;
         }
     }
+    return;
+
 }
 
 
@@ -680,29 +632,21 @@ void State_MoveToPlace(void) {
     static uint8_t step = 0;
     static uint32_t last_wait_msg_time = 0;
     int ret;
-
     if (g_reset_move_to_place_steps) {
         step = 0;
         last_wait_msg_time = 0;
         g_reset_move_to_place_steps = false;
     }
-
     float place_x = g_system.mission.place.x;
     float place_y = g_system.mission.place.y;
     float place_z = g_system.mission.place.z;
     uint8_t place_layer = g_system.mission.place_layer;
-
     bool run_next = true;
-
     while (run_next) {
         run_next = false;
-
         switch (step) {
         case 0:
-            /* 抓取完成后，箱子已经悬空停在抓取侧。
-             * 这里等待狗/小电脑发送 put 1 或 put 2；等待期间不断刷新 state_enter_time，
-             * 避免“狗正在移动去放置区”时状态机误判超时。
-             */
+            // 此时机械臂已经在正前方过渡点，只等待放置指令
             if (!g_system.mission.place_release_requested) {
                 if (osKernelGetTickCount() - last_wait_msg_time > 2000) {
                     printf("✓ 等待放置指令");
@@ -712,46 +656,19 @@ void State_MoveToPlace(void) {
                 osDelay(100);
                 break;
             }
-
             printf("\r\n--- 阶段4: 收到第%u层固定放置请求 ---\r\n", place_layer);
             printf("→ 固定放置目标: place=(%.1f, %.1f, %.1f)\r\n", place_x, place_y, place_z);
-            printf("→ 放置前先到正前方过渡点: front=(%.1f, %.1f, %.1f)\r\n",
-                   FIXED_PLACE_FRONT_X_MM,
-                   FIXED_PLACE_FRONT_Y_MM,
-                   FIXED_PLACE_FRONT_Z_MM);
-
-            step = 1;
-            run_next = true;
-            g_system.sm.state_enter_time = osKernelGetTickCount();
-            break;
-
-        case 1:
-            /* 先从抓取侧悬空位移动到机械臂正前方的安全高度。
-             * 这个高度由 FIXED_PLACE_FRONT_Z_MM 控制，现场如果带箱子转向时碰撞，优先调高它。
-             */
-            ret = Motion_MoveToXYZ_RuckigSmooth(FIXED_PLACE_FRONT_X_MM,
-                                                FIXED_PLACE_FRONT_Y_MM,
-                                                FIXED_PLACE_FRONT_Z_MM,
-                                                PICK_PITCH_DEG,
-                                                MOTION_PLACE_DURATION_S);
-            if (ret != 0) goto ERROR_HANDLER;
-
-            printf("✓ 已到正前方过渡点\r\n");
+            // 跳过原step1移动front，直接进入前往放置点上方逻辑，没有旋转的step1了
             step = 2;
             run_next = true;
             g_system.sm.state_enter_time = osKernelGetTickCount();
             break;
-
         case 2:
-            /* 再从正前方过渡点前往固定放置点上方。
-             * 注意：这里仍停在 FIXED_PLACE_FRONT_Z_MM 高度，真正下压到 place_z 在 State_ReleaseBox() 中完成。
-             */
             printf("→ 前往固定放置点上方: hover=(%.1f, %.1f, %.1f), release_z=%.1f\r\n",
                    place_x,
                    place_y,
                    FIXED_PLACE_FRONT_Z_MM,
                    place_z);
-
             ret = Motion_MoveToXYZ_RuckigSmooth(place_x,
                                                 place_y,
                                                 FIXED_PLACE_FRONT_Z_MM,
@@ -769,7 +686,6 @@ void State_MoveToPlace(void) {
         }
     }
     return;
-
     ERROR_HANDLER:
         printf("[错误] 阶段4固定放置移动失败, ret=%d\r\n", ret);
         UART4_Report_OutOfLimit();
@@ -778,6 +694,8 @@ void State_MoveToPlace(void) {
         fa_On();
         StateMachine_Reset(false);
 }
+
+
 void State_ReleaseBox(void) {
     static uint8_t step = 0;
     static uint32_t timer = 0;
