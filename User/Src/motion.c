@@ -316,7 +316,7 @@ int Motion_MoveToXYZ_RuckigSmooth(float x, float y, float z, float pitch, float 
     // 用户要求移除限位约束：这里不做关节角夹紧与越限拦截。
 
     // 50Hz 下发（和 Motion_MoveStraightSmooth 一致）
-    const uint32_t step_ms = 15;
+    const uint32_t step_ms = 10 ;
     const float dt_s = 0.02f;
 
     RuckigSmooth_Init(dt_s);

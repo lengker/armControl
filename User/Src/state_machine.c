@@ -462,9 +462,9 @@ void State_GrabBox(void) {
 
         switch (step) {
         case 0: // 下降到抓取点
-            printf("\r\n--- 阶段2: 抓取 Z=%.1f ---\r\n", grab_z);
+            printf("\r\n--- 阶段2: 抓取 Z=%.1f ---\r\n", PICK_PUSH_Z);
 
-            ret = Motion_MoveToXYZ_RuckigSmooth(grab_x, grab_y, grab_z, PICK_PITCH_DEG, MOTION_GRAB_DURATION_S);
+            ret = Motion_MoveToXYZ_RuckigSmooth(grab_x, grab_y, PICK_PUSH_Z, PICK_PITCH_DEG, MOTION_GRAB_DURATION_S);
             if (ret != 0) goto ERROR_HANDLER;
 
             step++;
@@ -834,14 +834,26 @@ void State_ReleaseBox(void) {
             }
             break;
 
-        case 3: // 抬升离开
-            printf("→ 抬升到安全高度\r\n");
-            ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, PLACE_SAFE_LIFT_HEIGHT_MM, PICK_PITCH_DEG, 2.0f);
-            if (ret != 0) goto ERROR_HANDLER;
-            // 抬升完成，继续回初始姿态
-            step++;
-            run_next = true;
-            g_system.sm.state_enter_time = osKernelGetTickCount();
+        case 3: // 差异化抬升离开
+            {
+                printf("→ 放完了抬升到安全高度\r\n");
+                float target_lift_z = PLACE_SAFE_LIFT_HEIGHT_MM;
+
+                // 根据当前层数，选择不同的抬升高度
+                if (place_layer == 2) {
+                    target_lift_z = PLACE_LAYER2_SAFE_LIFT_HEIGHT_MM;
+                } else {
+                    target_lift_z = PLACE_LAYER1_SAFE_LIFT_HEIGHT_MM;
+                }
+
+                printf("→ [第%u层] 抬升到专属安全高度 Z=%.1f\r\n", place_layer, target_lift_z);
+                ret = Motion_MoveToXYZ_RuckigSmooth(place_x, place_y, target_lift_z, PICK_PITCH_DEG, 2.0f);
+                if (ret != 0) goto ERROR_HANDLER;
+
+                step++;
+                run_next = true;
+                g_system.sm.state_enter_time = osKernelGetTickCount();
+            }
             break;
 
         case 4: // 回到初始直角姿态（收臂回零）

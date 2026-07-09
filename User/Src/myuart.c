@@ -184,11 +184,11 @@ void MyUART_HandlePendingDogCmds(void) {
                     StateMachine_Transition(STATE_MOVE_TO_BOX1);
                 }
             } else {
-                printf("[USART-RX] 警告：机械臂正忙，忽略指令。当前状态=%s\r\n",
-                       StateMachine_GetStateName(g_system.sm.current_state));
+                //printf("[USART-RX] 警告：机械臂正忙，忽略指令。当前状态=%s\r\n",
+                       //StateMachine_GetStateName(g_system.sm.current_state));
             }
             break;
-        case 0x02:
+        case 0x02: //02是放置类型的指令，分为放1/2层
             printf("\r\n[USART-RX] Process pending [02] -> PLACE_REQUEST\r\n");
             if (g_system.sm.current_state == STATE_MOVE_TO_PLACE) {
                 if (param == 0x10) {
@@ -635,8 +635,7 @@ void Vision16_Callback(uint8_t* buf) {
             StateMachine_Transition(STATE_MOVE_TO_BOX1);
         }
     } else {
-        printf("[Vision-UART4] 机械臂忙，已缓存相机坐标但不打断当前动作。current_state=%s",
-               StateMachine_GetStateName(g_system.sm.current_state));
+        //printf("[Vision-UART4] 忙，缓存 current_state=%s",StateMachine_GetStateName(g_system.sm.current_state));
     }
 }
 
