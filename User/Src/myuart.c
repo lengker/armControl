@@ -5,6 +5,7 @@
 #include "pump.h"
 #include "motion.h"
 #include "state_machine.h"
+#include "calculate.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <math.h>
@@ -622,9 +623,23 @@ void Vision16_Callback(uint8_t* buf) {
             /* 新小电脑流程：狗到抓取点后只发送一帧最新 AA55 坐标。
              * 因此 UART4 合法坐标帧本身就是抓取触发，不再等待额外 START_GRAB。
              */
-            g_system.mission.box.x = arm_x;
-            g_system.mission.box.y = arm_y;
-            g_system.mission.box.z = arm_z;
+            /* 检查 IK 可行性：坐标太远 IK 会失败 → 改用预设默认坐标 */
+            {
+                JointAngles_t dummy_ik;
+                int ik_ret = inverse_kinematics(arm_x, arm_y, arm_z, PICK_PITCH_DEG, &dummy_ik);
+                if (ik_ret != 0) {
+                    printf("[Vision-UART4] IK 不可达 (ret=%d)，改用预设箱子坐标: (%.1f, %.1f, %.1f)\r\n",
+                           ik_ret,
+                           SELF_TEST_BOX_X_MM, SELF_TEST_BOX_Y_MM, SELF_TEST_BOX_Z_MM);
+                    g_system.mission.box.x = SELF_TEST_BOX_X_MM;
+                    g_system.mission.box.y = SELF_TEST_BOX_Y_MM;
+                    g_system.mission.box.z = SELF_TEST_BOX_Z_MM;
+                } else {
+                    g_system.mission.box.x = arm_x;
+                    g_system.mission.box.y = arm_y;
+                    g_system.mission.box.z = arm_z;
+                }
+            }
             g_system.mission.grab_waiting_next_vision = false;
             g_system.mission.pick_ik_retry_count = 0;
 
